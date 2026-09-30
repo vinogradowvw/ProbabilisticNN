@@ -1,13 +1,26 @@
+from typing import Any, Literal
+
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.utils.validation import validate_data, check_is_fitted
 from sklearn.utils.multiclass import unique_labels
 
-from probabilisticnn.common.pattern_layer import PatternLayer, AdaptivePatternLayer
-from probabilisticnn.pnn.layers import OutputLayer, SummationLayer
-from probabilisticnn.base.optim import BandwidthOptimizer
-from probabilisticnn.base.utils import normalize_l2
-from probabilisticnn.base.utils import cast_to_dtype
-from probabilisticnn.base.utils import validate_backend
+from probabilisticnn.nonparametric.common.pattern_layer import PatternLayer, AdaptivePatternLayer
+from probabilisticnn.nonparametric.pnn.layers import OutputLayer, SummationLayer
+from probabilisticnn.nonparametric.base.optim import BandwidthOptimizer
+from probabilisticnn.nonparametric.base.utils import normalize_l2
+from probabilisticnn.nonparametric.base.utils import cast_to_dtype
+from probabilisticnn.nonparametric.base.utils import validate_backend
+from probabilisticnn.nonparametric.base.types import (
+    Backend,
+    BandwidthSharing,
+    ComputeDtype,
+    IntVector,
+    KernelName,
+    Matrix,
+    PNNLossName,
+    SolverName,
+    Vector,
+)
 
 
 class PNN(ClassifierMixin, BaseEstimator):
@@ -15,13 +28,13 @@ class PNN(ClassifierMixin, BaseEstimator):
 
     def __init__(
         self,
-        bandwidth=0.5,
-        kernel="gaussian",
-        losses="uniform",
-        normalize=True,
-        backend="numpy",
-        compute_dtype="auto",
-    ):
+        bandwidth: float | Matrix | Vector = 0.5,
+        kernel: KernelName = "gaussian",
+        losses: Literal["uniform"] | Vector | list[float] = "uniform",
+        normalize: bool = True,
+        backend: Backend = "numpy",
+        compute_dtype: ComputeDtype = "auto",
+    ) -> None:
         self.bandwidth = bandwidth
         self.kernel = kernel
         self.losses = losses
@@ -29,7 +42,7 @@ class PNN(ClassifierMixin, BaseEstimator):
         self.backend = backend
         self.compute_dtype = compute_dtype
 
-    def fit(self, X, y):
+    def fit(self, X: Matrix, y: Vector) -> "PNN":
         """Store training patterns and fit all PNN layers."""
         validate_backend(self.backend)
         X, y = validate_data(self, X, y)
@@ -49,7 +62,7 @@ class PNN(ClassifierMixin, BaseEstimator):
 
         return self
 
-    def predict(self, X):
+    def predict(self, X: Matrix) -> IntVector:
         """Predict class labels for input samples."""
         check_is_fitted(
             self,
@@ -60,7 +73,7 @@ class PNN(ClassifierMixin, BaseEstimator):
         X = cast_to_dtype(X, self.compute_dtype)
 
         if self.backend == "numba":
-                from probabilisticnn.numba_backend import pnn_jit_inference
+                from probabilisticnn.nonparametric.numba_backend import pnn_jit_inference
 
                 X_transformed = normalize_l2(X) if self.normalize else X
                 y_pred_encoded = pnn_jit_inference(
@@ -80,7 +93,7 @@ class PNN(ClassifierMixin, BaseEstimator):
         f = self.summation_layer_.transform(K)
         return self.output_layer_.transform(f)
 
-    def predict_proba(self, X):
+    def predict_proba(self, X: Matrix) -> Matrix:
         """Predict posterior class probabilities for input samples."""
         check_is_fitted(
             self,
@@ -103,17 +116,17 @@ class AdaptivePNN(PNN):
     """
     def __init__(
         self,
-        kernel="gaussian",
-        losses="uniform",
-        loss="correct_class_probability",
-        bandwidth_sharing="per_feature",
-        max_iter=100,
-        solver="auto",
-        solver_options=None,
-        normalize=True,
-        backend="numpy",
-        compute_dtype="auto",
-    ):
+        kernel: KernelName = "gaussian",
+        losses: Literal["uniform"] | Vector | list[float] = "uniform",
+        loss: PNNLossName | Any = "correct_class_probability",
+        bandwidth_sharing: BandwidthSharing = "per_feature",
+        max_iter: int = 100,
+        solver: SolverName = "auto",
+        solver_options: dict[str, Any] | None = None,
+        normalize: bool = True,
+        backend: Backend = "numpy",
+        compute_dtype: ComputeDtype = "auto",
+    ) -> None:
         super().__init__(
             bandwidth=0,
             kernel=kernel,
@@ -131,7 +144,7 @@ class AdaptivePNN(PNN):
         self.backend = backend
         self.compute_dtype = compute_dtype
 
-    def fit(self, X, y):
+    def fit(self, X: Matrix, y: Vector) -> "AdaptivePNN":
         """Fit AdaptivePNN layers and optimize bandwidth parameters."""
         validate_backend(self.backend)
         X, y = validate_data(self, X, y)
@@ -162,7 +175,12 @@ class AdaptivePNN(PNN):
 
         return self
 
-    def _forward_train(self, bandwidth=None, return_proba=False, return_encoded=False):
+    def _forward_train(
+        self,
+        bandwidth: float | Matrix | Vector | None = None,
+        return_proba: bool = False,
+        return_encoded: bool = False,
+    ) -> Matrix | IntVector:
         """Run Leave-One-Out forward pass on the training set."""
         if return_proba and return_encoded:
             raise ValueError("`return_proba` and `return_encoded` cannot both be True.")
@@ -178,7 +196,7 @@ class AdaptivePNN(PNN):
 
         return out
 
-    def predict_proba(self, X):
+    def predict_proba(self, X: Matrix) -> Matrix:
         """Predict posterior class probabilities with optimized bandwidths."""
         check_is_fitted(
             self,
@@ -199,7 +217,7 @@ class AdaptivePNN(PNN):
         posteriori = self.output_layer_.posteriori(f)
         return posteriori
 
-    def predict(self, X):
+    def predict(self, X: Matrix) -> IntVector:
         """Predict class labels with optimized bandwidths."""
         check_is_fitted(
             self,
@@ -217,7 +235,7 @@ class AdaptivePNN(PNN):
         X = cast_to_dtype(X, self.compute_dtype)
 
         if self.backend == "numba":
-            from probabilisticnn.numba_backend import pnn_jit_inference
+            from probabilisticnn.nonparametric.numba_backend import pnn_jit_inference
 
             X_transformed = normalize_l2(X) if self.normalize else X
             bandwidth = self.pattern_layer_._prepare_bandwidth(self.pattern_layer_.bandwidth_)

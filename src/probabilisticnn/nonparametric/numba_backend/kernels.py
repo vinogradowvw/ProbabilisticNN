@@ -1,7 +1,7 @@
 import math
 
 import numpy as np
-from probabilisticnn.base.types import KernelCallable
+from probabilisticnn.nonparametric.base.types import KernelCallable
 from numba import njit
 
 

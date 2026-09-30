@@ -1,25 +1,36 @@
 import numpy as np
 
-from probabilisticnn.base.optim import BandwidthOptimizer
-from probabilisticnn.common import AdaptivePatternLayer
+from probabilisticnn.nonparametric.base.optim import BandwidthOptimizer
+from probabilisticnn.nonparametric.common import AdaptivePatternLayer
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted, validate_data
-from probabilisticnn.common.pattern_layer import PatternLayer
-from probabilisticnn.grnn.layers import SummationLayer
-from probabilisticnn.base.utils import normalize_l2
-from probabilisticnn.base.utils import cast_to_dtype
-from probabilisticnn.base.utils import validate_backend
+from probabilisticnn.nonparametric.common.pattern_layer import PatternLayer
+from probabilisticnn.nonparametric.grnn.layers import SummationLayer
+from probabilisticnn.nonparametric.base.utils import normalize_l2
+from probabilisticnn.nonparametric.base.utils import cast_to_dtype
+from probabilisticnn.nonparametric.base.utils import validate_backend
+from probabilisticnn.nonparametric.base.types import (
+    Backend,
+    BandwidthSharing,
+    ComputeDtype,
+    GRNNLossName,
+    KernelName,
+    Matrix,
+    SolverName,
+    Vector,
+)
+from typing import Any
 
 
 class GRNN(RegressorMixin, BaseEstimator):
 
     def __init__(
         self,
-        bandwidth=1.0,
-        kernel="gaussian",
-        backend="numpy",
-        compute_dtype="auto",
-        normalize=False,
+        bandwidth: float | Matrix | Vector = 1.0,
+        kernel: KernelName = "gaussian",
+        backend: Backend = "numpy",
+        compute_dtype: ComputeDtype = "auto",
+        normalize: bool = False,
     ) -> None:
         self.bandwidth = bandwidth
         self.kernel = kernel
@@ -27,13 +38,13 @@ class GRNN(RegressorMixin, BaseEstimator):
         self.compute_dtype = compute_dtype
         self.normalize = normalize
 
-    def fit(self, X, y):
+    def fit(self, X: Matrix, y: Vector) -> "GRNN":
         validate_backend(self.backend)
         X, y = validate_data(self, X, y)
         X = cast_to_dtype(X, self.compute_dtype)
         y = cast_to_dtype(y, self.compute_dtype)
         self.bandwidth_ = cast_to_dtype(self.bandwidth, self.compute_dtype)
-        
+
         self.pattern_layer_ = PatternLayer(
             self.bandwidth_,
             self.kernel,
@@ -44,14 +55,14 @@ class GRNN(RegressorMixin, BaseEstimator):
         self.summation_layer_ = SummationLayer().fit(y)
 
         return self
-    
-    def predict(self, X):
+
+    def predict(self, X: Matrix) -> Vector:
         check_is_fitted(self, ["pattern_layer_", "summation_layer_"])
         X = validate_data(self, X, reset=False)
         X = cast_to_dtype(X, self.compute_dtype)
 
         if self.backend == "numba":
-            from probabilisticnn.numba_backend import grnn_jit_inference
+            from probabilisticnn.nonparametric.numba_backend import grnn_jit_inference
 
             X_transformed = normalize_l2(X) if self.pattern_layer_.normalize else X
             out = grnn_jit_inference(
@@ -72,18 +83,18 @@ class GRNN(RegressorMixin, BaseEstimator):
 
 class AdaptiveGRNN(GRNN):
 
-    bandwidth_sharing = "per_feature"
+    bandwidth_sharing: BandwidthSharing = "per_feature"
 
     def __init__(
-        self, 
-        kernel="gaussian",
-        loss="mse",
-        max_iter=100,
-        solver="auto",
-        solver_options=None,
-        normalize=False,
-        backend="numpy",
-        compute_dtype="auto",
+        self,
+        kernel: KernelName = "gaussian",
+        loss: GRNNLossName | Any = "mse",
+        max_iter: int = 100,
+        solver: SolverName = "auto",
+        solver_options: dict[str, Any] | None = None,
+        normalize: bool = False,
+        backend: Backend = "numpy",
+        compute_dtype: ComputeDtype = "auto",
     ) -> None:
         self.loss = loss
         self.kernel = kernel
@@ -94,7 +105,7 @@ class AdaptiveGRNN(GRNN):
         self.backend = backend
         self.compute_dtype = compute_dtype
 
-    def fit(self, X, y):
+    def fit(self, X: Matrix, y: Vector) -> "AdaptiveGRNN":
         validate_backend(self.backend)
         X, y = validate_data(self, X, y)
         X = cast_to_dtype(X, self.compute_dtype)
@@ -120,13 +131,13 @@ class AdaptiveGRNN(GRNN):
         self.converged_ = self.optimizer_.converged_
         return self
     
-    def predict(self, X):
+    def predict(self, X: Matrix) -> Vector:
         check_is_fitted(self, ["bandwidth_", "pattern_layer_", "summation_layer_", "optimizer_"])
         X = validate_data(self, X, reset=False)
         X = cast_to_dtype(X, self.compute_dtype)
 
         if self.backend == "numba":
-            from probabilisticnn.numba_backend import grnn_jit_inference
+            from probabilisticnn.nonparametric.numba_backend import grnn_jit_inference
             X_transformed = normalize_l2(X) if self.pattern_layer_.normalize else X
             bandwidth = self.pattern_layer_._prepare_bandwidth(self.pattern_layer_.bandwidth_)
             out = grnn_jit_inference(
@@ -144,12 +155,19 @@ class AdaptiveGRNN(GRNN):
         out = self.summation_layer_.transform(K)
         return out
 
-    def _forward_train(self, bandwidth = None):
+    def _forward_train(self, bandwidth: float | Matrix | Vector | None = None) -> Vector:
         K_loo = self.pattern_layer_._loo(bandwidth)
         out = self.summation_layer_.transform(K_loo)
         return out
 
-    def grad(self, X, y, bandwidth=None, loo=False, K=None):
+    def grad(
+        self,
+        X: Matrix,
+        y: Vector,
+        bandwidth: float | Matrix | Vector | None = None,
+        loo: bool = False,
+        K: Matrix | None = None,
+    ) -> Matrix:
         """Compute gradient of the models function.
         returns shape (n_samples, n_features)
         """
@@ -188,7 +206,7 @@ class AdaptiveGRNN(GRNN):
             bandwidth = self.pattern_layer_.bandwidth_params
 
         # chunked computation to avoid materialising (n_samples, n_patterns, n_features).
-        from probabilisticnn.base.utils import _log_grad_block_size
+        from probabilisticnn.nonparametric.base.utils import _log_grad_block_size
         n_samples = X_for_grad.shape[0]
         n_patterns = self.pattern_layer_.patterns_.shape[0]
         n_features = X_for_grad.shape[1]

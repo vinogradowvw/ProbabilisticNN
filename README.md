@@ -71,7 +71,7 @@ python -m pip install -e ".[dev]"
 ```python
 import numpy as np
 
-from probabilisticnn.pnn import PNN
+from probabilisticnn.nonparametric.pnn import PNN
 
 X_train = np.array([
     [0.0, 0.0],
@@ -106,7 +106,7 @@ print(proba)
 ```python
 import numpy as np
 
-from probabilisticnn.pnn import AdaptivePNN
+from probabilisticnn.nonparametric.pnn import AdaptivePNN
 
 X_train = np.array([
     [0.0, 0.0],
@@ -136,7 +136,7 @@ print(model.bandwidth_)
 ```python
 import numpy as np
 
-from probabilisticnn.grnn import GRNN
+from probabilisticnn.nonparametric.grnn import GRNN
 
 X_train = np.array([
     [0.0, 0.0],
@@ -168,7 +168,7 @@ print(pred)
 ```python
 import numpy as np
 
-from probabilisticnn.grnn import AdaptiveGRNN
+from probabilisticnn.nonparametric.grnn import AdaptiveGRNN
 
 X_train = np.array([
     [0.0, 0.0],
@@ -201,7 +201,7 @@ For `PNN`, `AdaptivePNN`, `GRNN`, and `AdaptiveGRNN`, you can choose:
 Example:
 
 ```python
-from probabilisticnn.pnn import PNN
+from probabilisticnn.nonparametric.pnn import PNN
 
 model = PNN(
     bandwidth=0.25,
@@ -222,8 +222,8 @@ Important:
 Models should be imported like this:
 
 ```python
-from probabilisticnn.pnn import PNN, AdaptivePNN
-from probabilisticnn.grnn import GRNN, AdaptiveGRNN
+from probabilisticnn.nonparametric.pnn import PNN, AdaptivePNN
+from probabilisticnn.nonparametric.grnn import GRNN, AdaptiveGRNN
 ```
 
 ## Model Parameters

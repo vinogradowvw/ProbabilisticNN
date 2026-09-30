@@ -1,22 +1,32 @@
 import math
 
 import numpy as np
-from probabilisticnn.base.types import KernelCallable
+from probabilisticnn.nonparametric.base.types import (
+    BandwidthSharing,
+    KernelCallable,
+    KernelName,
+    Matrix,
+    Vector,
+)
 
 
-def _validate_bandwidth_numpy(bandwidth) -> None:
+def _validate_bandwidth_numpy(bandwidth: float | Matrix | Vector) -> None:
     if np.any(bandwidth <= 0):
         raise ValueError("`bandwidth` must be strictly positive.")
 
 
-def _exp_from_scaled_distance(scaled_distance):
+def _exp_from_scaled_distance(scaled_distance: Matrix) -> Matrix:
     """Exponentiate a theoretically non-negative scaled distance safely."""
     scaled_distance = np.asarray(scaled_distance)
     scaled_distance = np.maximum(scaled_distance, scaled_distance.dtype.type(0))
     return np.exp(-scaled_distance)
 
 
-def _gaussian_normalization_constant(bandwidth, n_features: int, bandwidth_sharing: str):
+def _gaussian_normalization_constant(
+    bandwidth: float | Matrix | Vector,
+    n_features: int,
+    bandwidth_sharing: BandwidthSharing,
+) -> Vector:
     dtype = np.asarray(bandwidth).dtype
     base_constant = dtype.type(np.power(2.0 * math.pi, -0.5 * n_features))
     if bandwidth_sharing == "per_class":
@@ -26,7 +36,11 @@ def _gaussian_normalization_constant(bandwidth, n_features: int, bandwidth_shari
     raise ValueError(f"Unsupported bandwidth_sharing={bandwidth_sharing!r}.")
 
 
-def _laplacian_normalization_constant(bandwidth, n_features: int, bandwidth_sharing: str):
+def _laplacian_normalization_constant(
+    bandwidth: float | Matrix | Vector,
+    n_features: int,
+    bandwidth_sharing: BandwidthSharing,
+) -> Vector:
     dtype = np.asarray(bandwidth).dtype
     base_constant = dtype.type(np.power(2.0, -n_features))
     if bandwidth_sharing == "per_class":
@@ -36,7 +50,11 @@ def _laplacian_normalization_constant(bandwidth, n_features: int, bandwidth_shar
     raise ValueError(f"Unsupported bandwidth_sharing={bandwidth_sharing!r}.")
 
 
-def _exponential_normalization_constant(bandwidth, n_features: int, bandwidth_sharing: str):
+def _exponential_normalization_constant(
+    bandwidth: float | Matrix | Vector,
+    n_features: int,
+    bandwidth_sharing: BandwidthSharing,
+) -> Vector:
     dtype = np.asarray(bandwidth).dtype
     base_constant = math.gamma(0.5 * n_features) / (
         2.0 * np.power(math.pi, 0.5 * n_features) * math.gamma(n_features)
@@ -52,12 +70,12 @@ def _exponential_normalization_constant(bandwidth, n_features: int, bandwidth_sh
 class GaussianKernel:
     def __call__(
         self,
-        X: np.ndarray,
-        W: np.ndarray,
-        bandwidth,  # np.float or array-like with shape (n_features,), (n_patterns,) or (n_patterns, n_features)
-        bandwidth_sharing: str,
+        X: Matrix,
+        W: Matrix,
+        bandwidth: float | Matrix | Vector,
+        bandwidth_sharing: BandwidthSharing,
         normalized: bool = False,
-    ) -> np.ndarray:
+    ) -> Matrix:
         """Compute Gaussian kernel values between samples in X and W."""
         _validate_bandwidth_numpy(bandwidth)
 
@@ -113,12 +131,12 @@ class GaussianKernel:
       
     def log_grad(
         self,
-        X: np.ndarray,
-        W: np.ndarray,
-        bandwidth,  # float or array-like with shape (n_features,), (n_patterns,) or (n_patterns, n_features)
-        bandwidth_sharing: str,
+        X: Matrix,
+        W: Matrix,
+        bandwidth: float | Matrix | Vector,
+        bandwidth_sharing: BandwidthSharing,
         normalized: bool = False,
-    ):
+    ) -> Matrix:
         """Compute gradient of the log of Gaussian kernel values."""
         _validate_bandwidth_numpy(bandwidth)
         bandwidth_pow_3 = np.power(bandwidth, 3)
@@ -168,12 +186,12 @@ class GaussianKernel:
 class LaplacianKernel:
     def __call__(
         self,
-        X: np.ndarray,
-        W: np.ndarray,
-        bandwidth,  # float or array-like with shape (n_features,), (n_patterns,) or (n_patterns, n_features)
-        bandwidth_sharing: str,
+        X: Matrix,
+        W: Matrix,
+        bandwidth: float | Matrix | Vector,
+        bandwidth_sharing: BandwidthSharing,
         normalized: bool = False,
-    ) -> np.ndarray:
+    ) -> Matrix:
         """Compute Laplacian kernel values between samples in X and W."""
         _validate_bandwidth_numpy(bandwidth)
 
@@ -204,12 +222,12 @@ class LaplacianKernel:
 
     def log_grad(
         self,
-        X: np.ndarray,
-        W: np.ndarray,
-        bandwidth,  # float or array-like with shape (n_features,), (n_patterns,) or (n_patterns, n_features)
-        bandwidth_sharing: str,
+        X: Matrix,
+        W: Matrix,
+        bandwidth: float | Matrix | Vector,
+        bandwidth_sharing: BandwidthSharing,
         normalized: bool = False,
-    ):
+    ) -> Matrix:
         """Compute gradient of the log of Laplacian kernel values."""
         _validate_bandwidth_numpy(bandwidth)
 
@@ -244,12 +262,12 @@ class LaplacianKernel:
 class ExponentialKernel:
     def __call__(
         self,
-        X: np.ndarray,
-        W: np.ndarray,
-        bandwidth,  # float or array-like with shape (n_features,), (n_patterns,) or (n_patterns, n_features)
-        bandwidth_sharing: str,
+        X: Matrix,
+        W: Matrix,
+        bandwidth: float | Matrix | Vector,
+        bandwidth_sharing: BandwidthSharing,
         normalized: bool = False,
-    ) -> np.ndarray:
+    ) -> Matrix:
         """Compute exponential kernel values between samples in X and W."""
         _validate_bandwidth_numpy(bandwidth)
 
@@ -290,12 +308,12 @@ class ExponentialKernel:
 
     def log_grad(
         self,
-        X: np.ndarray,
-        W: np.ndarray,
-        bandwidth,  # float or array-like with shape (n_features,), (n_patterns,) or (n_patterns, n_features)
-        bandwidth_sharing: str,
+        X: Matrix,
+        W: Matrix,
+        bandwidth: float | Matrix | Vector,
+        bandwidth_sharing: BandwidthSharing,
         normalized: bool = False,
-    ):
+    ) -> Matrix:
         """Compute gradient of the log of Exponential kernel values."""
         _validate_bandwidth_numpy(bandwidth)
 
@@ -355,14 +373,14 @@ class ExponentialKernel:
 
 
 
-KERNEL_REGISTRY: dict[str, KernelCallable] = {
+KERNEL_REGISTRY: dict[KernelName, KernelCallable] = {
     "gaussian": GaussianKernel(),
     "laplacian": LaplacianKernel(),
     "exponential": ExponentialKernel(),
 }
 
 
-def resolve_kernel(kernel: str):
+def resolve_kernel(kernel: KernelName) -> KernelCallable:
     try:
         return KERNEL_REGISTRY[kernel.lower()]
     except KeyError as exc:

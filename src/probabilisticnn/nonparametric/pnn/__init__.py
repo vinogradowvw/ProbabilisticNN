@@ -1,6 +1,6 @@
 """Probabilistic neural network exports."""
 
-from probabilisticnn.pnn.pnn import AdaptivePNN, PNN
+from probabilisticnn.nonparametric.pnn.pnn import AdaptivePNN, PNN
 
 __all__ = [
     "AdaptivePNN",

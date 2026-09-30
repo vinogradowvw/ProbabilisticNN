@@ -10,7 +10,7 @@ __all__ = [
 
 def __getattr__(name):
     if name in {"KERNEL_REGISTRY"}:
-        from probabilisticnn.base.kernels import KERNEL_REGISTRY
+        from probabilisticnn.nonparametric.base.kernels import KERNEL_REGISTRY
 
         exports = {
             "KERNEL_REGISTRY": KERNEL_REGISTRY,
@@ -18,18 +18,18 @@ def __getattr__(name):
         return exports[name]
 
     if name == "BandwidthOptimizer":
-        from probabilisticnn.base.optim import BandwidthOptimizer
+        from probabilisticnn.nonparametric.base.optim import BandwidthOptimizer
 
         return BandwidthOptimizer
 
     if name == "KernelCallable":
-        from probabilisticnn.base.types import KernelCallable
+        from probabilisticnn.nonparametric.base.types import KernelCallable
 
         return KernelCallable
 
     if name == "normalize_l2":
-        from probabilisticnn.base.utils import normalize_l2
+        from probabilisticnn.nonparametric.base.utils import normalize_l2
 
         return normalize_l2
 
-    raise AttributeError(f"module 'probabilisticnn.base' has no attribute {name!r}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

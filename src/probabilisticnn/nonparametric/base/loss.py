@@ -1,7 +1,22 @@
 import numpy as np
+from typing import Any
+
+from probabilisticnn.nonparametric.base.types import (
+    BandwidthSharing,
+    IntVector,
+    KernelCallable,
+    Matrix,
+    Vector,
+)
 
 
-def log_likelihood_ratio_loss(y_true, y_pred, f, proba=None, eps=1e-8):
+def log_likelihood_ratio_loss(
+    y_true: IntVector,
+    y_pred: Vector | Matrix,
+    f: Matrix,
+    proba: Matrix | None = None,
+    eps: float = 1e-8,
+) -> float:
     """Minimize the negative true-vs-competitor log likelihood ratio."""
     y_true = np.asarray(y_true, dtype=np.intp)
 
@@ -18,7 +33,13 @@ def log_likelihood_ratio_loss(y_true, y_pred, f, proba=None, eps=1e-8):
     return float(-np.mean(log_lr))
 
 
-def correct_class_probability_loss(y_true, y_pred, f, proba, eps=1e-8):
+def correct_class_probability_loss(
+    y_true: IntVector,
+    y_pred: Vector | Matrix,
+    f: Matrix,
+    proba: Matrix,
+    eps: float = 1e-8,
+) -> float:
     """Maximize the posterior probability assigned to the correct class."""
     y_true = np.asarray(y_true, dtype=np.intp)
     idx = np.arange(proba.shape[0], dtype=np.intp)
@@ -26,23 +47,23 @@ def correct_class_probability_loss(y_true, y_pred, f, proba, eps=1e-8):
 
 
 def _chunked_grad_contract(
-    coef,
-    X_for_grad,
-    W,
-    bw_for_kernel,
-    kernel,
-    bandwidth_sharing,
-    normalized,
-    pattern_classes,
-    n_classes,
-):
+    coef: Matrix,
+    X_for_grad: Matrix,
+    W: Matrix,
+    bw_for_kernel: float | Matrix | Vector,
+    kernel: KernelCallable,
+    bandwidth_sharing: BandwidthSharing,
+    normalized: bool,
+    pattern_classes: IntVector,
+    n_classes: int,
+) -> Vector | Matrix:
     """Contract coef with log_kernel_grad in row chunks.
 
     Avoids materialising a full (n_samples, n_patterns, n_features) tensor for
     per_feature and per_class_per_feature sharing modes. Peak allocation is
     (block, n_patterns, n_features) where block is chosen to stay under 256 MB.
     """
-    from probabilisticnn.base.utils import _log_grad_block_size
+    from probabilisticnn.nonparametric.base.utils import _log_grad_block_size
 
     n_samples, n_patterns = coef.shape
     n_features = X_for_grad.shape[1]
@@ -87,7 +108,14 @@ def _chunked_grad_contract(
 
 
 class BCELoss:
-    def __call__(self, y_true, y_pred, f, proba, eps=1e-8):
+    def __call__(
+        self,
+        y_true: IntVector,
+        y_pred: Vector | Matrix,
+        f: Matrix,
+        proba: Matrix,
+        eps: float = 1e-8,
+    ) -> float:
         """Binary or multiclass BCE over posterior probabilities."""
         proba = np.clip(np.asarray(proba, dtype=proba.dtype), eps, 1.0 - eps)
         y_true = np.asarray(y_true)
@@ -105,7 +133,17 @@ class BCELoss:
         loss = -(bce_target * np.log(bce_input) + (1.0 - bce_target) * np.log(1.0 - bce_input))
         return float(np.mean(loss))
 
-    def grad(self, X, y, y_pred, model, loo=True, bandwidth=None, K=None, eps=1e-8):
+    def grad(
+        self,
+        X: Matrix,
+        y: Vector,
+        y_pred: Vector | Matrix,
+        model: Any,  # PNN or GRNN estimator; no shared Protocol exists yet
+        loo: bool = True,
+        bandwidth: float | Matrix | Vector | None = None,
+        K: Matrix | None = None,
+        eps: float = 1e-8,
+    ) -> Vector | Matrix:
         if K is not None:
             X_for_grad = model.pattern_layer_.patterns_
         elif loo:
@@ -203,12 +241,12 @@ class BCELoss:
 
     def _contract_log_kernel_grad(
         self,
-        coef,
-        log_kernel_grad,
-        bandwidth_sharing,
-        pattern_classes,
-        n_classes,
-    ):
+        coef: Matrix,
+        log_kernel_grad: Matrix,
+        bandwidth_sharing: BandwidthSharing,
+        pattern_classes: IntVector,
+        n_classes: int,
+    ) -> Vector | Matrix:
         # coef: (n_samples, n_patterns)
         # log_kernel_grad: (n_samples, n_patterns) for scalar/per_class,
         #                  (n_samples, n_patterns, n_features) for per_feature/per_class_per_feature
@@ -235,14 +273,31 @@ class BCELoss:
 
 
 class CrossEntropyLoss:
-    def __call__(self, y_true, y_pred, f, proba, eps=1e-8):
+    def __call__(
+        self,
+        y_true: IntVector,
+        y_pred: Vector | Matrix,
+        f: Matrix,
+        proba: Matrix,
+        eps: float = 1e-8,
+    ) -> float:
         """Cross entropy over posterior probabilities."""
         proba = np.clip(np.asarray(proba, dtype=proba.dtype), eps, 1.0 - eps)
         y_true = np.asarray(y_true, dtype=np.intp)
         idx = np.arange(proba.shape[0], dtype=np.intp)
         return float(-np.mean(np.log(proba[idx, y_true])))
 
-    def grad(self, X, y, y_pred, model, loo=True, bandwidth=None, K=None, eps=1e-8):
+    def grad(
+        self,
+        X: Matrix,
+        y: Vector,
+        y_pred: Vector | Matrix,
+        model: Any,  # PNN or GRNN estimator; no shared Protocol exists yet
+        loo: bool = True,
+        bandwidth: float | Matrix | Vector | None = None,
+        K: Matrix | None = None,
+        eps: float = 1e-8,
+    ) -> Vector | Matrix:
         """Gradient of the cross entropy loss."""
         if K is not None:
             X_for_grad = model.pattern_layer_.patterns_
@@ -323,12 +378,12 @@ class CrossEntropyLoss:
 
     def _contract_log_kernel_grad(
         self,
-        coef,
-        log_kernel_grad,
-        bandwidth_sharing,
-        pattern_classes,
-        n_classes,
-    ):
+        coef: Matrix,
+        log_kernel_grad: Matrix,
+        bandwidth_sharing: BandwidthSharing,
+        pattern_classes: IntVector,
+        n_classes: int,
+    ) -> Vector | Matrix:
         # coef: (n_samples, n_patterns)
         # log_kernel_grad: (n_samples, n_patterns) for scalar/per_class,
         #                  (n_samples, n_patterns, n_features) for per_feature/per_class_per_feature
@@ -356,13 +411,22 @@ class CrossEntropyLoss:
 
 class MSELoss:
 
-    def __call__(self, y_pred, y_true):
+    def __call__(self, y_pred: Vector | Matrix, y_true: Vector | Matrix) -> float:
         """Mean squared error."""
         y_pred = np.asarray(y_pred)
         y_true = np.asarray(y_true)
         return float(np.mean(np.square(y_pred - y_true)))
 
-    def grad(self, X, y, y_pred, model, loo=True, bandwidth=None, K=None):
+    def grad(
+        self,
+        X: Matrix,
+        y: Vector,
+        y_pred: Vector | Matrix,
+        model: Any,  # PNN or GRNN estimator; no shared Protocol exists yet
+        loo: bool = True,
+        bandwidth: float | Matrix | Vector | None = None,
+        K: Matrix | None = None,
+    ) -> Vector | Matrix:
         """Gradient of the MSE loss."""
         model_grad = model.grad(X, y, bandwidth=bandwidth, loo=loo, K=K)
         upstream = 2.0 * (y_pred - y) / X.shape[0]
@@ -371,10 +435,10 @@ class MSELoss:
 
 
 class HuberLoss:
-    def __init__(self, delta=1.0):
+    def __init__(self, delta: float = 1.0) -> None:
         self.delta = float(delta)
 
-    def __call__(self, y_pred, y_true):
+    def __call__(self, y_pred: Vector | Matrix, y_true: Vector | Matrix) -> float:
         """Huber loss."""
         y_pred = np.asarray(y_pred)
         y_true = np.asarray(y_true)
@@ -386,7 +450,16 @@ class HuberLoss:
         loss = np.where(abs_error <= self.delta, quadratic, linear)
         return float(np.mean(loss))
 
-    def grad(self, X, y, y_pred, model, loo=True, bandwidth=None, K=None):
+    def grad(
+        self,
+        X: Matrix,
+        y: Vector,
+        y_pred: Vector | Matrix,
+        model: Any,  # PNN or GRNN estimator; no shared Protocol exists yet
+        loo: bool = True,
+        bandwidth: float | Matrix | Vector | None = None,
+        K: Matrix | None = None,
+    ) -> Vector | Matrix:
         """Gradient of the Huber loss."""
         model_grad = model.grad(X, y, bandwidth=bandwidth, loo=loo, K=K)
         error = np.asarray(y_pred) - np.asarray(y)
@@ -400,7 +473,7 @@ class HuberLoss:
 
 
 class MAELoss:
-    def __call__(self, y_pred, y_true):
+    def __call__(self, y_pred: Vector | Matrix, y_true: Vector | Matrix) -> float:
         """Mean absolute error."""
         y_pred = np.asarray(y_pred)
         y_true = np.asarray(y_true)
@@ -421,10 +494,10 @@ GRNN_LOSS_REGISTRY = {
 }
 
 
-def _resolve_loss(loss: str, model):
+def _resolve_loss(loss: str | Any, model: Any) -> Any:
     """Resolve a string loss name into a callable loss function."""
-    from probabilisticnn.pnn.pnn import PNN
-    from probabilisticnn.grnn.grnn import GRNN
+    from probabilisticnn.nonparametric.pnn.pnn import PNN
+    from probabilisticnn.nonparametric.grnn.grnn import GRNN
 
     if isinstance(model, PNN):
         if callable(loss):

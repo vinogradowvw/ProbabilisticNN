@@ -3,10 +3,10 @@ import math
 import numpy as np
 import pytest
 
-from probabilisticnn.base.kernels import ExponentialKernel
-from probabilisticnn.base.kernels import GaussianKernel
-from probabilisticnn.base.kernels import LaplacianKernel
-from probabilisticnn.base.kernels import resolve_kernel
+from probabilisticnn.nonparametric.base.kernels import ExponentialKernel
+from probabilisticnn.nonparametric.base.kernels import GaussianKernel
+from probabilisticnn.nonparametric.base.kernels import LaplacianKernel
+from probabilisticnn.nonparametric.base.kernels import resolve_kernel
 
 
 KERNELS = {

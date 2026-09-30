@@ -4,14 +4,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import probabilisticnn.pnn.pnn as pnn_module
-from probabilisticnn.base.loss import BCELoss
-from probabilisticnn.base.loss import CrossEntropyLoss
-from probabilisticnn.pnn.layers import OutputLayer
-from probabilisticnn.pnn.layers import SummationLayer
-from probabilisticnn.common.pattern_layer import AdaptivePatternLayer
-from probabilisticnn.pnn.pnn import AdaptivePNN
-from probabilisticnn.pnn.pnn import PNN
+import probabilisticnn.nonparametric.pnn.pnn as pnn_module
+from probabilisticnn.nonparametric.base.loss import BCELoss
+from probabilisticnn.nonparametric.base.loss import CrossEntropyLoss
+from probabilisticnn.nonparametric.pnn.layers import OutputLayer
+from probabilisticnn.nonparametric.pnn.layers import SummationLayer
+from probabilisticnn.nonparametric.common.pattern_layer import AdaptivePatternLayer
+from probabilisticnn.nonparametric.pnn.pnn import AdaptivePNN
+from probabilisticnn.nonparametric.pnn.pnn import PNN
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.estimator_checks import check_estimator
 

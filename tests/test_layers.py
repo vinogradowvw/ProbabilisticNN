@@ -3,13 +3,13 @@
 import numpy as np
 import pytest
 
-from probabilisticnn.base.kernels import GaussianKernel
-from probabilisticnn.base.utils import normalize_l2
-from probabilisticnn.common.pattern_layer import AdaptivePatternLayer
-from probabilisticnn.common.pattern_layer import PatternLayer
-from probabilisticnn.grnn.layers import SummationLayer as GRNNSummationLayer
-from probabilisticnn.pnn.layers import OutputLayer
-from probabilisticnn.pnn.layers import SummationLayer as PNNSummationLayer
+from probabilisticnn.nonparametric.base.kernels import GaussianKernel
+from probabilisticnn.nonparametric.base.utils import normalize_l2
+from probabilisticnn.nonparametric.common.pattern_layer import AdaptivePatternLayer
+from probabilisticnn.nonparametric.common.pattern_layer import PatternLayer
+from probabilisticnn.nonparametric.grnn.layers import SummationLayer as GRNNSummationLayer
+from probabilisticnn.nonparametric.pnn.layers import OutputLayer
+from probabilisticnn.nonparametric.pnn.layers import SummationLayer as PNNSummationLayer
 from sklearn.exceptions import NotFittedError
 
 

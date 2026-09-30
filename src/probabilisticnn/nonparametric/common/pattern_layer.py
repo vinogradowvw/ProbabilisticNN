@@ -1,9 +1,21 @@
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.utils.validation import check_is_fitted, validate_data
 import numpy as np
-from probabilisticnn.base.utils import normalize_l2
-from probabilisticnn.base.utils import cast_to_dtype
-from probabilisticnn.base.utils import as_bandwidth_array
+from typing import Any
+
+from probabilisticnn.nonparametric.base.types import (
+    Backend,
+    BandwidthSharing,
+    ComputeDtype,
+    IntVector,
+    KernelCallable,
+    KernelName,
+    Matrix,
+    Vector,
+)
+from probabilisticnn.nonparametric.base.utils import normalize_l2
+from probabilisticnn.nonparametric.base.utils import cast_to_dtype
+from probabilisticnn.nonparametric.base.utils import as_bandwidth_array
 
 
 class PatternLayer(TransformerMixin, BaseEstimator):
@@ -12,24 +24,24 @@ class PatternLayer(TransformerMixin, BaseEstimator):
     def __init__(
         self,
         bandwidth: float = 0.5,
-        kernel="gaussian",
+        kernel: KernelName = "gaussian",
         normalize: bool = True,
-        backend="numpy"
+        backend: Backend = "numpy",
     ) -> None:
         self.bandwidth = bandwidth
         self.kernel = kernel
         self.normalize = normalize
         self.backend = backend
 
-    def fit(self, X, y=None):
-        from probabilisticnn.base.kernels import resolve_kernel
+    def fit(self, X: Matrix, y: Vector | None = None) -> "PatternLayer":
+        from probabilisticnn.nonparametric.base.kernels import resolve_kernel
         self.kernel_ = resolve_kernel(self.kernel)
 
         self.bandwidth_ = as_bandwidth_array(self.bandwidth)
         self.patterns_ = normalize_l2(X) if self.normalize else X
         return self
 
-    def transform(self, X):
+    def transform(self, X: Matrix) -> Matrix:
         check_is_fitted(self, ["kernel_", "patterns_", "bandwidth_"])
         X = validate_data(self, X, reset=False)
         X_transformed = normalize_l2(X) if self.normalize else X.copy()
@@ -50,11 +62,11 @@ class AdaptivePatternLayer(TransformerMixin, BaseEstimator):
 
     def __init__(
         self,
-        kernel,
-        bandwidth_sharing="per_feature",
-        normalize=True,
-        backend="numpy",
-        compute_dtype="auto",
+        kernel: KernelName,
+        bandwidth_sharing: BandwidthSharing = "per_feature",
+        normalize: bool = True,
+        backend: Backend = "numpy",
+        compute_dtype: "ComputeDtype" = "auto",
     ) -> None:
         self.bandwidth_sharing = bandwidth_sharing
         self.kernel = kernel
@@ -62,10 +74,10 @@ class AdaptivePatternLayer(TransformerMixin, BaseEstimator):
         self.backend = backend
         self.compute_dtype = compute_dtype
 
-    def fit(self, X, y=None):
+    def fit(self, X: Matrix, y: Vector | None = None) -> "AdaptivePatternLayer":
         X = validate_data(self, X)
 
-        from probabilisticnn.base.kernels import resolve_kernel
+        from probabilisticnn.nonparametric.base.kernels import resolve_kernel
         self.kernel_ = resolve_kernel(self.kernel)
 
         if self.normalize:
@@ -131,7 +143,7 @@ class AdaptivePatternLayer(TransformerMixin, BaseEstimator):
             raise ValueError(f"Unknown bandwidth_sharing={self.bandwidth_sharing}")
         return self
 
-    def __broadcast_bandwidth(self, bandwidth_vector):
+    def __broadcast_bandwidth(self, bandwidth_vector: Vector | Matrix) -> Vector | Matrix:
         """Expand class-level bandwidth to pattern-level by indexing with y_encoded_."""
         if self.bandwidth_sharing == "per_feature":
             return bandwidth_vector
@@ -142,7 +154,7 @@ class AdaptivePatternLayer(TransformerMixin, BaseEstimator):
         else:
             raise ValueError(f"Unknown bandwidth_sharing={self.bandwidth_sharing}")
 
-    def _prepare_bandwidth(self, bandwidth):
+    def _prepare_bandwidth(self, bandwidth: float | Matrix | Vector) -> Matrix | Vector:
         """Normalize raw bandwidth parameters to the kernel-ready shape.
 
         Приводит параметры ширины к форме, которую ожидает kernel-функция.
@@ -183,7 +195,7 @@ class AdaptivePatternLayer(TransformerMixin, BaseEstimator):
 
         raise ValueError(f"Unknown bandwidth_sharing={self.bandwidth_sharing}")
 
-    def _loo(self, bandwidth=None):
+    def _loo(self, bandwidth: float | Matrix | Vector | None = None) -> Matrix:
         """Return the kernel matrix for Leave-One-Out: K computed on training patterns with diagonal zeroed."""
         if bandwidth is None:
             bandwidth = self.bandwidth_params
@@ -198,7 +210,7 @@ class AdaptivePatternLayer(TransformerMixin, BaseEstimator):
         np.fill_diagonal(K, 0.0)
         return K
 
-    def transform(self, X):
+    def transform(self, X: Matrix) -> Matrix:
         check_is_fitted(self, ["kernel_", "patterns_", "converged_", "bandwidth_"])
         X = validate_data(self, X, reset=False)
         if self.normalize:

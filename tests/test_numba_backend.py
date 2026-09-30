@@ -10,16 +10,16 @@ if importlib.util.find_spec("numba") is None:
     pytest.skip("numba is required for numba_backend tests", allow_module_level=True)
 
 
-from probabilisticnn.base.kernels import ExponentialKernel
-from probabilisticnn.base.kernels import GaussianKernel
-from probabilisticnn.base.kernels import LaplacianKernel
-from probabilisticnn.grnn.layers import SummationLayer as GRNNSummationLayer
-from probabilisticnn.numba_backend import grnn_jit_inference
-from probabilisticnn.numba_backend import pnn_jit_inference
-from probabilisticnn.numba_backend.kernels import exponential_kernel as numba_exponential_kernel
-from probabilisticnn.numba_backend.kernels import gaussian_kernel as numba_gaussian_kernel
-from probabilisticnn.numba_backend.kernels import laplacian_kernel as numba_laplacian_kernel
-from probabilisticnn.numba_backend.kernels import resolve_kernel as resolve_numba_kernel
+from probabilisticnn.nonparametric.base.kernels import ExponentialKernel
+from probabilisticnn.nonparametric.base.kernels import GaussianKernel
+from probabilisticnn.nonparametric.base.kernels import LaplacianKernel
+from probabilisticnn.nonparametric.grnn.layers import SummationLayer as GRNNSummationLayer
+from probabilisticnn.nonparametric.numba_backend import grnn_jit_inference
+from probabilisticnn.nonparametric.numba_backend import pnn_jit_inference
+from probabilisticnn.nonparametric.numba_backend.kernels import exponential_kernel as numba_exponential_kernel
+from probabilisticnn.nonparametric.numba_backend.kernels import gaussian_kernel as numba_gaussian_kernel
+from probabilisticnn.nonparametric.numba_backend.kernels import laplacian_kernel as numba_laplacian_kernel
+from probabilisticnn.nonparametric.numba_backend.kernels import resolve_kernel as resolve_numba_kernel
 
 
 NUMPY_KERNELS = {

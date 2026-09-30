@@ -1,14 +1,19 @@
 import numpy as np
 
+from probabilisticnn.nonparametric.base.types import Backend, BandwidthSharing, ComputeDtype, Matrix, Vector
 
-def normalize_l2(X: np.ndarray) -> np.ndarray:
+
+def normalize_l2(X: Matrix) -> Matrix:
     """Normalize each sample to unit L2 norm."""
     norms = np.linalg.norm(X, axis=1, keepdims=True)
     norms = np.where(norms == 0.0, 1.0, norms)
     return X / norms
 
 
-def cast_to_dtype(X: np.ndarray | np.generic | float | int, dtype: str):
+def cast_to_dtype(
+    X: np.ndarray | np.generic | float | int,
+    dtype: ComputeDtype,
+) -> np.ndarray | np.floating:
     """Cast arrays or scalars to a specified floating dtype."""
 
     if dtype == "auto":
@@ -46,7 +51,10 @@ def cast_to_dtype(X: np.ndarray | np.generic | float | int, dtype: str):
     raise TypeError("cast_to_dtype supports numpy arrays and scalar numeric values.")
 
 
-def as_bandwidth_array(bandwidth, dtype=None):
+def as_bandwidth_array(
+    bandwidth: float | Matrix | Vector,
+    dtype: np.dtype | None = None,
+) -> np.floating | Matrix:
     """Return scalar bandwidths as scalars and vector bandwidths as arrays."""
     arr = np.asarray(bandwidth, dtype=dtype)
     if arr.ndim == 0:
@@ -68,7 +76,7 @@ def _log_grad_block_size(n_samples: int, n_patterns: int, n_features: int, items
 def pattern_block_size(
     n_patterns: int,
     n_features: int,
-    bandwidth_sharing: str,
+    bandwidth_sharing: BandwidthSharing,
 ) -> int:
     if n_patterns <= 128:
         return n_patterns
@@ -89,12 +97,12 @@ def pattern_block_size(
     return min(block, n_patterns)
 
 
-def validate_backend(backend):
+def validate_backend(backend: Backend) -> None:
     if backend not in {"numpy", "numba"}:
         raise ValueError(f"Unknown backend={backend!r}. Available: 'numpy', 'numba'.")
     if backend == "numba":
         try:
-            from probabilisticnn.numba_backend import pnn_jit_inference, grnn_jit_inference
+            from probabilisticnn.nonparametric.numba_backend import pnn_jit_inference, grnn_jit_inference
         except ImportError as exc:
             raise ImportError(
                 "Numba backend is not available. Install it with "

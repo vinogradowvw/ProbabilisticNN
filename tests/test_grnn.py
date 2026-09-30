@@ -3,11 +3,11 @@
 import numpy as np
 import pytest
 
-import probabilisticnn.grnn.grnn as grnn_module
-from probabilisticnn.base.loss import HuberLoss
-from probabilisticnn.base.kernels import GaussianKernel
-from probabilisticnn.grnn.grnn import AdaptiveGRNN
-from probabilisticnn.grnn.grnn import GRNN
+import probabilisticnn.nonparametric.grnn.grnn as grnn_module
+from probabilisticnn.nonparametric.base.loss import HuberLoss
+from probabilisticnn.nonparametric.base.kernels import GaussianKernel
+from probabilisticnn.nonparametric.grnn.grnn import AdaptiveGRNN
+from probabilisticnn.nonparametric.grnn.grnn import GRNN
 from sklearn.exceptions import NotFittedError
 from sklearn.utils.estimator_checks import check_estimator
 

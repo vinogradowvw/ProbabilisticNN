@@ -5,16 +5,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-import probabilisticnn.base.optim as optim_module
-from probabilisticnn.base.loss import HuberLoss
-from probabilisticnn.base.loss import MSELoss
-from probabilisticnn.base.optim import BandwidthOptimizer
-from probabilisticnn.base.optim import BOUNDED_SOLVERS
-from probabilisticnn.base.optim import DEFAULT_MAX_BANDWIDTH
-from probabilisticnn.base.optim import DEFAULT_MIN_BANDWIDTH
-from probabilisticnn.base.optim import GRADIENT_SOLVERS
-from probabilisticnn.base.optim import INVALID_OBJECTIVE
-from probabilisticnn.base.optim import _resolve_solver
+import probabilisticnn.nonparametric.base.optim as optim_module
+from probabilisticnn.nonparametric.base.loss import HuberLoss
+from probabilisticnn.nonparametric.base.loss import MSELoss
+from probabilisticnn.nonparametric.base.optim import BandwidthOptimizer
+from probabilisticnn.nonparametric.base.optim import BOUNDED_SOLVERS
+from probabilisticnn.nonparametric.base.optim import DEFAULT_MAX_BANDWIDTH
+from probabilisticnn.nonparametric.base.optim import DEFAULT_MIN_BANDWIDTH
+from probabilisticnn.nonparametric.base.optim import GRADIENT_SOLVERS
+from probabilisticnn.nonparametric.base.optim import INVALID_OBJECTIVE
+from probabilisticnn.nonparametric.base.optim import _resolve_solver
 
 
 def _make_pattern_layer(bandwidth_sharing, bandwidth_params, *, pattern_dtype=np.float64):

@@ -1,10 +1,12 @@
 import warnings
+from typing import Any
 
 import numpy as np
 from scipy.optimize import minimize
 
-from probabilisticnn.base.utils import cast_to_dtype
-from probabilisticnn.base.loss import _resolve_loss
+from probabilisticnn.nonparametric.base.types import ComputeDtype, Matrix, SolverName, Vector
+from probabilisticnn.nonparametric.base.utils import cast_to_dtype
+from probabilisticnn.nonparametric.base.loss import _resolve_loss
 
 
 SOLVER_REGISTRY = {
@@ -43,7 +45,7 @@ DEFAULT_MAX_BANDWIDTH = 1e6
 INVALID_OBJECTIVE = 1e12
 
 
-def _resolve_solver(solver):
+def _resolve_solver(solver: SolverName) -> str:
     try:
         return SOLVER_REGISTRY[solver.lower()]
     except KeyError as exc:
@@ -56,12 +58,12 @@ class BandwidthOptimizer:
 
     def __init__(
         self,
-        model,
-        loss="log_likelihood_ratio",
-        max_iter=100,
-        solver="auto",
-        solver_options=None,
-    ):
+        model: Any,  # PNN or GRNN estimator; no shared Protocol exists yet
+        loss: str | Any = "log_likelihood_ratio",
+        max_iter: int = 100,
+        solver: SolverName = "auto",
+        solver_options: dict[str, Any] | None = None,
+    ) -> None:
         self.max_iter = max_iter
         self.loss = loss
         self.loss_fn_ = _resolve_loss(loss, model)
@@ -69,13 +71,13 @@ class BandwidthOptimizer:
         self.solver = _resolve_solver(solver)
         self.solver_options = solver_options
 
-    def _is_pnn_model(self):
+    def _is_pnn_model(self) -> bool:
         if not hasattr(self, "is_pnn_model"):
-            from probabilisticnn.pnn.pnn import PNN
+            from probabilisticnn.nonparametric.pnn.pnn import PNN
             self.is_pnn_model = isinstance(self.model, PNN)
         return self.is_pnn_model
 
-    def _infer_dtype(self):
+    def _infer_dtype(self) -> ComputeDtype:
         compute_dtype = getattr(self.model, "compute_dtype", "auto")
         if compute_dtype in {"float32", "float64"}:
             return compute_dtype
@@ -87,7 +89,7 @@ class BandwidthOptimizer:
             return "float64"
         return "auto"
 
-    def _forward_state(self, bandwidth):
+    def _forward_state(self, bandwidth: float | Matrix | Vector) -> tuple[Vector | Matrix, Matrix | None, Matrix | None]:
         """Run the model's LOO training forward pass."""
         if self._is_pnn_model():
             y_pred = self.model._forward_train(bandwidth, return_encoded=True)
@@ -98,7 +100,7 @@ class BandwidthOptimizer:
         y_pred = self.model._forward_train(bandwidth)
         return y_pred, None, None
 
-    def _gradient_args(self):
+    def _gradient_args(self) -> tuple[Matrix, Vector, Any, bool]:
         """Build additional arguments for scipy.optimize.minimize jac callback."""
         X = self.model.pattern_layer_.patterns_
         if self._is_pnn_model():
@@ -107,7 +109,7 @@ class BandwidthOptimizer:
             y = self.model.summation_layer_.y_
         return (X, y, self.model, True)
 
-    def _bandwidth_limits(self):
+    def _bandwidth_limits(self) -> tuple[float, float]:
         """Return safe lower/upper bounds for bandwidth parameters."""
         min_bandwidth = float(getattr(self.model, "min_bandwidth", DEFAULT_MIN_BANDWIDTH))
         max_bandwidth = float(getattr(self.model, "max_bandwidth", DEFAULT_MAX_BANDWIDTH))
@@ -121,12 +123,12 @@ class BandwidthOptimizer:
 
         return min_bandwidth, max_bandwidth
 
-    def _theta_limits(self):
+    def _theta_limits(self) -> tuple[float, float]:
         """Return bandwidth bounds mapped into the log-parameterization."""
         min_bandwidth, max_bandwidth = self._bandwidth_limits()
         return np.log(min_bandwidth), np.log(max_bandwidth)
 
-    def _theta_is_safe(self, theta):
+    def _theta_is_safe(self, theta: Vector | Matrix) -> bool:
         """Return whether theta is finite and within the solver bounds."""
         theta = np.asarray(theta, dtype=np.float64)
         if not np.isfinite(theta).all():
@@ -135,7 +137,7 @@ class BandwidthOptimizer:
         theta_min, theta_max = self._theta_limits()
         return bool(np.all(theta >= theta_min) and np.all(theta <= theta_max))
 
-    def _pack_bandwidth(self):
+    def _pack_bandwidth(self) -> Vector:
         """Pack current bandwidth into a flat log-space vector.
 
         Log-parameterization keeps bandwidth positive without box constraints.
@@ -150,7 +152,7 @@ class BandwidthOptimizer:
             return bandwidth_params.ravel().copy()
         return bandwidth_params.copy()
 
-    def _unpack_bandwidth(self, theta):
+    def _unpack_bandwidth(self, theta: Vector) -> Vector | Matrix:
         """Unpack bandwidth from the log-space optimization vector."""
         theta = np.asarray(theta, dtype=np.float64)
         pattern_layer = self.model.pattern_layer_
@@ -165,7 +167,7 @@ class BandwidthOptimizer:
 
         raise ValueError(f"Unknown bandwidth_sharing={bandwidth_sharing!r}.")
 
-    def _objective(self, theta, *args, **kwargs):
+    def _objective(self, theta: Vector, *args: Any, **kwargs: Any) -> float:
         """Compute the scalar optimization objective."""
         theta = np.asarray(theta, dtype=np.float64)
         if not self._theta_is_safe(theta):
@@ -186,7 +188,7 @@ class BandwidthOptimizer:
 
         return float(loss) if np.isfinite(loss) else INVALID_OBJECTIVE
 
-    def _jac(self, theta, X, y, model, loo=True):
+    def _jac(self, theta: Vector, X: Matrix, y: Vector, model: Any, loo: bool = True) -> Vector:
         """Compute the gradient of the objective function."""
         theta = np.asarray(theta, dtype=np.float64)
         if not self._theta_is_safe(theta):
@@ -207,7 +209,7 @@ class BandwidthOptimizer:
         grad_theta = grad_bandwidth * np.asarray(bandwidth, dtype=np.float64)
         return np.ravel(grad_theta)
 
-    def _objective_and_jac(self, theta):
+    def _objective_and_jac(self, theta: Vector) -> tuple[float, Vector]:
         """Compute loss and gradient in one pass, sharing a single LOO kernel evaluation.
 
         Returns (loss, grad_theta) as required by scipy when jac=True.
@@ -246,7 +248,7 @@ class BandwidthOptimizer:
         grad_theta = grad_bandwidth * np.asarray(bandwidth, dtype=np.float64)
         return float(loss), np.ravel(grad_theta)
 
-    def optimize(self):
+    def optimize(self) -> "BandwidthOptimizer":
         """Optimize bandwidths and store the best observed parameters."""
         theta_min, theta_max = self._theta_limits()
         theta0 = np.asarray(self._pack_bandwidth(), dtype=np.float64)
