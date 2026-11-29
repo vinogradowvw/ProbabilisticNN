@@ -9,6 +9,7 @@ At the current stage, the library is published on TestPyPI and supports:
 - `AdaptivePNN` with kernel bandwidth parameter tuning;
 - `GRNN` for regression;
 - `AdaptiveGRNN` with kernel bandwidth optimization;
+- `KalmanFilter` and `ExtendedKalmanFilter`
 - execution using the standard `numpy` implementation;
 - accelerated inference via `numba`.
 
