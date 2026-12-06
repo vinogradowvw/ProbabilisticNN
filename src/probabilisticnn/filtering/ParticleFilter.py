@@ -2,7 +2,7 @@ import numpy as np
 from scipy.stats import multivariate_normal
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from probabilisticnn.filtering.BaseFilter import BaseFilter, resolve_time_step, validate_time
+from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
 from probabilisticnn.types import (
     AnyFloat,
     FilterModelFunction,
@@ -52,18 +52,16 @@ class ParticleFilter(BaseFilter):
         t: AnyFloat | None = None,
         dt: AnyFloat | None = None,
     ) -> Matrix:
-        if isinstance(self.Q, np.ndarray):
-            return self.Q
-        return self.Q(t, dt)
+        """Process noise covariance of the transition into time t."""
+        return evaluate_matrix(self.Q, t, dt)
 
     def _R(
         self,
         t: AnyFloat | None = None,
         dt: AnyFloat | None = None,
     ) -> Matrix:
-        if isinstance(self.R, np.ndarray):
-            return self.R
-        return self.R(t, dt)
+        """Measurement noise covariance at time t."""
+        return evaluate_matrix(self.R, t, dt)
 
     @property
     def m_(self) -> Vector:

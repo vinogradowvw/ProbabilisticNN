@@ -3,7 +3,7 @@ import numpy as np
 from scipy.differentiate import jacobian
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from probabilisticnn.filtering.BaseFilter import BaseFilter, resolve_time_step, validate_time
+from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
 from probabilisticnn.types import (
     AnyFloat,
     FilterModelFunction,
@@ -25,6 +25,7 @@ class ExtendedKalmanFilter(BaseFilter):
 
     Time: k is the step index; step k happens at time t_k and the model functions
     are called as f(x, t, dt), h(x, t, dt) with t = t_k, dt = t_k - t_{k-1}.
+    Q and R may be constant matrices or functions Q(t, dt), R(t, dt) with the same t, dt.
     """
 
     def __init__(
@@ -50,14 +51,28 @@ class ExtendedKalmanFilter(BaseFilter):
         self.t0 = t0
 
     def _init_filter(self):
-        self.Q_ = self.Q0
-        self.R_ = self.R0
         self.m_ = self.m0
         self.P_ = self.P0
         self.t_ = float(self.t0)  # time of the last processed step
         self.dt_ = None  # length of the last prediction step
 
         self._initialized = True
+
+    def _Q(
+        self,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
+    ) -> Matrix:
+        """Process noise covariance of the transition into time t."""
+        return evaluate_matrix(self.Q0, t, dt)
+
+    def _R(
+        self,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
+    ) -> Matrix:
+        """Measurement noise covariance at time t."""
+        return evaluate_matrix(self.R0, t, dt)
 
     def _Fx(
         self,
@@ -139,7 +154,7 @@ class ExtendedKalmanFilter(BaseFilter):
         t, dt = resolve_time_step(self.t_, t, dt)
         Fx_val = self._Fx(self.m_, t, dt)
         m = self.f(self.m_, t, dt)
-        P = Fx_val @ self.P_ @ Fx_val.T + self.Q_  # Q_{t-1}for now, fixed - generally we need to have it dependant on time
+        P = Fx_val @ self.P_ @ Fx_val.T + self._Q(t, dt)
         self.m_ = m
         self.P_ = P
         self.t_ = t
@@ -157,7 +172,7 @@ class ExtendedKalmanFilter(BaseFilter):
         Hx_val = self._Hx(m, t, dt)
 
         v = y - self.h(m, t, dt)
-        S = Hx_val @ P @ Hx_val.T + self.R_
+        S = Hx_val @ P @ Hx_val.T + self._R(t, dt)
         K = P @ Hx_val.T @ np.linalg.inv(S)
         m = m + K @ v
         P = P - K @ S @ K.T

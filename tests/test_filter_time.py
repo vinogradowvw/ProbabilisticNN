@@ -214,3 +214,55 @@ def test_kf_one_step_matches_closed_form():
     kf.fit(np.array([[2.0]]))
     np.testing.assert_allclose(kf.m_, [4 / 3])
     np.testing.assert_allclose(kf.P_, [[2 / 3]])
+
+
+# ------------------------------------------------------------------------------
+# time-dependant Q and R
+# ------------------------------------------------------------------------------
+
+def test_evaluate_matrix_constant_and_callable():
+    from probabilisticnn.filtering.BaseFilter import evaluate_matrix
+
+    M = np.eye(2)
+    assert evaluate_matrix(M, 1.0, 1.0) is M
+    np.testing.assert_allclose(evaluate_matrix(lambda t, dt: t * dt * M, 2.0, 3.0), 6 * M)
+
+
+def test_ekf_evaluates_Q_and_R_at_step_time():
+    Q, R = TimeRecorder(np.eye(1)), TimeRecorder(np.eye(1))
+    ekf = ExtendedKalmanFilter(
+        Q0=Q, R0=R, m0=np.zeros(1), P0=np.eye(1),
+        f=lambda x, t, dt: x, h=lambda x, t, dt: x,
+        Fx=lambda m, t, dt: np.eye(1), Hx=lambda m, t, dt: np.eye(1),
+    )
+    ekf.fit(np.zeros((2, 1)), t=[1.0, 3.0])
+    assert Q.calls == [(1.0, 1.0), (3.0, 2.0)]
+    assert R.calls == [(1.0, 1.0), (3.0, 2.0)]
+
+
+def test_ekf_time_dependant_Q_changes_covariance():
+    """A larger Q at a step must give a larger predicted covariance than a constant Q."""
+    kw = dict(R0=np.eye(1), m0=np.zeros(1), P0=np.eye(1),
+              f=lambda x, t, dt: x, h=lambda x, t, dt: x,
+              Fx=lambda m, t, dt: np.eye(1), Hx=lambda m, t, dt: np.eye(1))
+    const = ExtendedKalmanFilter(Q0=np.eye(1), **kw).fit(np.zeros((3, 1)))
+    growing = ExtendedKalmanFilter(Q0=lambda t, dt: t * np.eye(1), **kw).fit(np.zeros((3, 1)))
+    assert growing.P_[0, 0] > const.P_[0, 0]
+
+
+def test_kf_evaluates_R_at_step_time():
+    R = TimeRecorder(np.eye(1))
+    kf = KalmanFilter(Q0=np.eye(1), R0=R, m0=np.zeros(1), P0=np.eye(1), A=np.eye(1), H=np.eye(1))
+    kf.fit(np.zeros((2, 1)), t=[2.0, 2.5])
+    assert R.calls == [(2.0, 2.0), (2.5, 0.5)]
+
+
+def test_pf_evaluates_Q_and_R_at_step_time():
+    np.random.seed(0)
+    Q, R = TimeRecorder(np.eye(1)), TimeRecorder(np.eye(1))
+    pf = ParticleFilter(Q=Q, R=R, x0=np.zeros(1), f=lambda x, t, dt: x, h=lambda x, t, dt: x,
+                        N_particles=20, t0=1.0)
+    pf.predict(np.zeros((2, 1)), t=[2.0, 4.0])
+    # first Q call is the initialisation of the particle cloud at t0
+    assert Q.calls == [(1.0, 0.0), (2.0, 1.0), (4.0, 2.0)]
+    assert R.calls == [(2.0, 1.0), (4.0, 2.0)]
