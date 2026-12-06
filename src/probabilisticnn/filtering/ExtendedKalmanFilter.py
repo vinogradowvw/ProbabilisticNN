@@ -82,7 +82,8 @@ class ExtendedKalmanFilter(BaseFilter):
     ) -> Matrix:
         if self.Fx is not None:
             return self.Fx(m, t, dt)
-        return jacobian(lambda x: self.f(x, t, dt), m, maxiter=100)  # compute the jacobian numerically
+        jac_res = jacobian(lambda x: self.f(x, t, dt), m)  # compute the jacobian numerically
+        return jac_res.df
 
     def _Hx(
         self,
@@ -92,9 +93,8 @@ class ExtendedKalmanFilter(BaseFilter):
     ) -> Matrix:
         if self.Hx is not None:
             return self.Hx(m, t, dt)
-        return jacobian(lambda x: self.h(x, t, dt), m, maxiter=100)  # compute the jacobian numerically
-
-
+        jac_res = jacobian(lambda x: self.h(x, t, dt), m)  # compute the jacobian numerically
+        return jac_res.df
 
     def fit(
         self,
