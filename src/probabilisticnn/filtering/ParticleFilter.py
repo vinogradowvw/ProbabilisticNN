@@ -127,8 +127,8 @@ class ParticleFilter(BaseFilter):
             state_means.append(m)
             state_covars.append(P)
         return (
-            np.vstack(state_means),
-            np.vstack(state_covars)
+            np.asarray(state_means),
+            np.asarray(state_covars)
         )
 
 
