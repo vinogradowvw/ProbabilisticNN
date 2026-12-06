@@ -27,9 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10
-        with:
-          enable-cache: true
+      # setup-uv publishes only full version tags, there is no v10.
+      # Default enable-cache "auto": cache on PRs and main, but not on tag (release) runs.
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Select pinned dependency versions
         id: deps
