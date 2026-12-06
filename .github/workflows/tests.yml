@@ -1,0 +1,53 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:  # reused by publish.yml before a release
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: py${{ matrix.python }}-${{ matrix.deps }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14"]
+        deps: [min, latest]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - name: Select pinned dependency versions
+        id: deps
+        run: |
+          if [ "${{ matrix.deps }}" = "min" ]; then
+            py="${{ matrix.python }}"
+            echo "file=requirements-testing/py${py/./}-min.txt" >> "$GITHUB_OUTPUT"
+          else
+            echo "file=requirements-testing/latest.txt" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Same matrix as tox.ini: the package is installed together with exact
+      # dependency pins, so the "min" jobs really test the lower bounds.
+      - name: Run tests
+        run: >
+          uv run --isolated --no-project
+          --python ${{ matrix.python }}
+          --with-requirements ${{ steps.deps.outputs.file }}
+          --with pytest
+          --with .
+          pytest -q tests
