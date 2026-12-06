@@ -3,7 +3,7 @@ import numpy as np
 from scipy.differentiate import jacobian
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from probabilisticnn.filtering.BaseFilter import BaseFilter
+from probabilisticnn.filtering.BaseFilter import BaseFilter, resolve_time_step, validate_time
 from probabilisticnn.types import (
     AnyFloat,
     FilterModelFunction,
@@ -22,6 +22,9 @@ class ExtendedKalmanFilter(BaseFilter):
         y_k = h(x_{k}) + r_k,            r_{k-1} ~ N(0, R_{k-1})
 
         p(x_k | y_{1:k}) ≃ N(x_k | m_k, P_k)
+
+    Time: k is the step index; step k happens at time t_k and the model functions
+    are called as f(x, t, dt), h(x, t, dt) with t = t_k, dt = t_k - t_{k-1}.
     """
 
     def __init__(
@@ -34,6 +37,7 @@ class ExtendedKalmanFilter(BaseFilter):
         h: FilterModelFunction,  # measurement model function
         Fx: FilterModelJacobian | None = None,  # jacobian of f with respect to x
         Hx: FilterModelJacobian | None = None,  # jacobian of h with respect to x
+        t0: float = 0.0,  # time of the initial state m0
     ) -> None:
         self.Q0 = Q0
         self.R0 = R0
@@ -43,34 +47,36 @@ class ExtendedKalmanFilter(BaseFilter):
         self.Hx = Hx
         self.m0 = m0
         self.P0 = P0
+        self.t0 = t0
 
     def _init_filter(self):
         self.Q_ = self.Q0
         self.R_ = self.R0
         self.m_ = self.m0
         self.P_ = self.P0
+        self.t_ = float(self.t0)  # time of the last processed step
 
         self._initialized = True
 
     def _Fx(
         self,
         m: Vector,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ) -> Matrix:
         if self.Fx is not None:
-            return self.Fx(m, k, d_k)
-        return jacobian(lambda x: self.f(x, k, d_k), m, maxiter=100)  # compute the jacobian numerically
+            return self.Fx(m, t, dt)
+        return jacobian(lambda x: self.f(x, t, dt), m, maxiter=100)  # compute the jacobian numerically
 
     def _Hx(
         self,
         m: Vector,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ) -> Matrix:
         if self.Hx is not None:
-            return self.Hx(m, k, d_k)
-        return jacobian(lambda x: self.h(x, k, d_k), m, maxiter=100)  # compute the jacobian numerically
+            return self.Hx(m, t, dt)
+        return jacobian(lambda x: self.h(x, t, dt), m, maxiter=100)  # compute the jacobian numerically
 
 
 
@@ -78,28 +84,32 @@ class ExtendedKalmanFilter(BaseFilter):
         self,
         X: Matrix,  # (n_measurements, measurement_size)
         y: None = None,
+        t: Vector | None = None,  # (n_measurements,) measurement times; default t0+1, t0+2, ...
     ) -> "ExtendedKalmanFilter":
         """
         Fit and smooth the measurements sequence X
         """
         X = validate_data(self, X)
         self._init_filter()
+        t = validate_time(t, len(X), self.t_)
 
         for i in range(len(X)):
-            y = X[i]  # measurement
-            self.filter_step(X[i])
+            self.filter_step(X[i], t=None if t is None else t[i])
 
         return self
 
     def predict(
         self,
         X: Matrix,  # (n_measurements, measurement_size)
+        t: Vector | None = None,  # (n_measurements,) measurement times; default continues from t_
     ) -> tuple[Matrix, Matrix]:
+        if not getattr(self, "_initialized", False):
+            self._init_filter()
+        t = validate_time(t, len(X), self.t_)
         state_means = []
         state_covars = []
         for i in range(len(X)):
-            y = X[i]  # measurement
-            m, P = self.filter_step(y)
+            m, P = self.filter_step(X[i], t=None if t is None else t[i])
             state_means.append(m)
             state_covars.append(P)
         return (
@@ -110,22 +120,26 @@ class ExtendedKalmanFilter(BaseFilter):
     def filter_step(
         self,
         y: Vector,  # shape (measurement_size,)
+        t: float | None = None,  # time of the measurement y; default t_ + 1
+        dt: float | None = None,  # time since the last step; default t - t_
     ) -> tuple[Vector, Matrix]:
         if not getattr(self, "_initialized", False):
             self._init_filter()
-        m_pred, P_pred = self.filter_prediction()
-        m, P = self.filter_update(y, m_pred, P_pred)
+        t, dt = resolve_time_step(self.t_, t, dt)
+        m_pred, P_pred = self.filter_prediction(t, dt)
+        m, P = self.filter_update(y, m_pred, P_pred, t, dt)
+        self.t_ = t
         return (m, P)
 
     def filter_prediction(
         self,
-        k: AnyFloat | None = None,  # time index
-        d_k: AnyFloat | None = None,  # delta time
+        t: AnyFloat | None = None,  # time of the step
+        dt: AnyFloat | None = None,  # time since the previous step
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
         if not getattr(self, "_initialized", False):
             self._init_filter()
-        Fx_val = self._Fx(self.m_, k, d_k)
-        m = self.f(self.m_, k, d_k)
+        Fx_val = self._Fx(self.m_, t, dt)
+        m = self.f(self.m_, t, dt)
         P = Fx_val @ self.P_ @ Fx_val.T + self.Q_
         self.m_ = m
         self.P_ = P
@@ -136,14 +150,14 @@ class ExtendedKalmanFilter(BaseFilter):
         y: Vector,  # shape (measurement_size,)
         m: Vector,
         P: Matrix,
-        k: AnyFloat | None = None,  # time index
-        d_k: AnyFloat | None = None,  # delta time
+        t: AnyFloat | None = None,  # time of the step
+        dt: AnyFloat | None = None,  # time since the previous step
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
         if not getattr(self, "_initialized", False):
             self._init_filter()
-        Hx_val = self._Hx(m, k, d_k)
+        Hx_val = self._Hx(m, t, dt)
 
-        v = y - self.h(m, k, d_k)
+        v = y - self.h(m, t, dt)
         S = Hx_val @ P @ Hx_val.T + self.R_
         K = P @ Hx_val.T @ np.linalg.inv(S)
         m = m + K @ v

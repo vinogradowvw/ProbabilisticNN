@@ -2,7 +2,7 @@ from probabilisticnn.types import AnyFloat
 import numpy as np
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from probabilisticnn.filtering.BaseFilter import BaseFilter
+from probabilisticnn.filtering.BaseFilter import BaseFilter, resolve_time_step, validate_time
 from probabilisticnn.types import Matrix, TimeDependantMatrix, Vector
 
 
@@ -17,6 +17,9 @@ class KalmanFilter(BaseFilter):
         p(x_k | y_{1:k-1}) = N(x_k | m_k^{-}, P_k^{-})      m_k^{-}, P_k^{-} stands for values after prediction state   
         p(x_k | y_{1:k})   = N(x_k | m_k, P_k)
         p(y_k | y_{1:k-1}) = N(y_k | H_k m_k^{-}, S_k)
+
+    Time: k is the step index; step k happens at time t_k and time-dependant
+    matrices are called as A(t, dt), H(t, dt) with t = t_k, dt = t_k - t_{k-1}.
     """
 
     def __init__(
@@ -28,7 +31,8 @@ class KalmanFilter(BaseFilter):
         P0: Matrix,  # shape (state_size, state_size)
 
         A: Matrix | TimeDependantMatrix,     # dynamic model transfrom matrix 
-        H: Matrix | TimeDependantMatrix      # measurement model transform matrix
+        H: Matrix | TimeDependantMatrix,     # measurement model transform matrix
+        t0: float = 0.0,                     # time of the initial state m0
     ) -> None:
         self.Q0 = Q0
         self.R0 = R0
@@ -36,29 +40,31 @@ class KalmanFilter(BaseFilter):
         self.H = H
         self.m0 = m0
         self.P0 = P0
+        self.t0 = t0
 
     def H_(
         self,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ) -> Matrix:
         if isinstance(self.H, np.ndarray):
             return self.H
-        return self.H(k, d_k)
+        return self.H(t, dt)
 
     def A_(
         self,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ) -> Matrix:
         if isinstance(self.A, np.ndarray):
             return self.A
-        return self.A(k, d_k)
+        return self.A(t, dt)
 
     def fit(
         self,
         X: Matrix,  # (n_measurements, measurement_size)
         y: None = None,
+        t: Vector | None = None,  # (n_measurements,) measurement times; default t0+1, t0+2, ...
     ) -> "KalmanFilter":
         """
         Fit and smooth the measurements sequence X
@@ -68,22 +74,25 @@ class KalmanFilter(BaseFilter):
         self.R_ = self.R0
         self.m_ = self.m0
         self.P_ = self.P0
-        
+        self.t_ = float(self.t0)  # time of the last processed step
+        t = validate_time(t, len(X), self.t_)
+
         for i in range(len(X)):
-            y = X[i]  # measurement
-            self.filter_step(X[i])
-        
+            self.filter_step(X[i], t=None if t is None else t[i])
+
         return self
 
     def predict(
         self,
         X: Matrix,  # (n_measurements, measurement_size)
+        t: Vector | None = None,  # (n_measurements,) measurement times; default continues from t_
     ) -> tuple[Matrix, Matrix]:
+        check_is_fitted(self)
+        t = validate_time(t, len(X), self.t_)
         state_means = []
         state_covars = []
         for i in range(len(X)):
-            y = X[i]  # measurement
-            m, P = self.filter_step(y)
+            m, P = self.filter_step(X[i], t=None if t is None else t[i])
             state_means.append(m)
             state_covars.append(P)
         return (
@@ -94,18 +103,23 @@ class KalmanFilter(BaseFilter):
     def filter_step(
         self,
         y: Vector,  # shape (measurement_size,)
+        t: float | None = None,  # time of the measurement y; default t_ + 1
+        dt: float | None = None,  # time since the last step; default t - t_
     ) -> tuple[Vector, Matrix]:
-        m_pred, P_pred = self.filter_prediction()
-        m, P = self.filter_update(y, m_pred, P_pred)
+        check_is_fitted(self)
+        t, dt = resolve_time_step(self.t_, t, dt)
+        m_pred, P_pred = self.filter_prediction(t, dt)
+        m, P = self.filter_update(y, m_pred, P_pred, t, dt)
+        self.t_ = t
         return (m, P)
 
     def filter_prediction(
         self,
-        k: AnyFloat | None = None,  # time index
-        d_k: AnyFloat | None = None,  # delta time
+        t: AnyFloat | None = None,  # time of the step
+        dt: AnyFloat | None = None,  # time since the previous step
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
         check_is_fitted(self)
-        A_k = self.A_(k, d_k)
+        A_k = self.A_(t, dt)
         m = A_k @ self.m_
         P = A_k @ self.P_ @ A_k.T
         self.m_ = m
@@ -117,10 +131,10 @@ class KalmanFilter(BaseFilter):
         y: Vector,  # shape (measurement_size,)
         m: Vector,
         P: Matrix,
-        k: AnyFloat | None = None,  # time index
-        d_k: AnyFloat | None = None,  # delta time
+        t: AnyFloat | None = None,  # time of the step
+        dt: AnyFloat | None = None,  # time since the previous step
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-        H_k = self.H_(k, d_k)
+        H_k = self.H_(t, dt)
 
         v = y - H_k @ m
         S =  H_k @ P @ H_k.T + self.R_
