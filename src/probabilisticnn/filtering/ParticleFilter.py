@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.stats import multivariate_normal
+from scipy.special import logsumexp
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
@@ -82,9 +83,9 @@ class ParticleFilter(BaseFilter):
         R = self._R(t, dt)
         
         residual = y - self.h(self.particles_, t, dt)
-        w_unnormalized = multivariate_normal.pdf(residual, mean=np.zeros_like(y), cov=R)
+        log_w_unnormalized = multivariate_normal.logpdf(residual, mean=np.zeros_like(y), cov=R)
 
-        return w_unnormalized / np.sum(w_unnormalized)
+        return np.exp(log_w_unnormalized - logsumexp(log_w_unnormalized))
 
     def __resample(
         self,
