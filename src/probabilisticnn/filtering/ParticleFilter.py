@@ -1,8 +1,9 @@
 import numpy as np
 from scipy.stats import multivariate_normal
+from scipy.special import logsumexp
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from probabilisticnn.filtering.BaseFilter import BaseFilter
+from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
 from probabilisticnn.types import (
     AnyFloat,
     FilterModelFunction,
@@ -12,7 +13,7 @@ from probabilisticnn.types import (
 )
 
 
-class ParticleFilter:
+class ParticleFilter(BaseFilter):
 
     def __init__(
         self,
@@ -22,6 +23,7 @@ class ParticleFilter:
         f: FilterModelFunction,  # dynamic model function
         h: FilterModelFunction,  # measurement model function
         N_particles: int,
+        t0: float = 0.0,  # time of the initial state x0
     ) -> None:
         self.Q = Q
         self.R = R
@@ -29,37 +31,38 @@ class ParticleFilter:
         self.h = h
         self.x0 = x0
         self.N_particles = N_particles
+        self.t0 = t0
 
     def _init_filter(self):
         self._initialized = True
+        self.t_ = float(self.t0)  # time of the last processed step
+        self.dt_ = None  # length of the last prediction step
 
         state_size = self.x0.size
         self.state_size_ = state_size
 
         self.particles_ = np.random.multivariate_normal(
-            mean=self.f(self.x0, 0.0, 0.0),  # pyrefly: ignore
-            cov=self._Q(0.0, 0.0),  # pyrefly: ignore
+            mean=self.x0,  # pyrefly: ignore
+            cov=self._Q(self.t_, 0.0),  # pyrefly: ignore
             size=self.N_particles
         )
         self.w_ = np.array(np.ones((self.N_particles))) / self.N_particles
 
     def _Q(
         self,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ) -> Matrix:
-        if isinstance(self.Q, np.ndarray):
-            return self.Q
-        return self.Q(k, d_k)
+        """Process noise covariance of the transition into time t."""
+        return evaluate_matrix(self.Q, t, dt)
 
     def _R(
         self,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ) -> Matrix:
-        if isinstance(self.R, np.ndarray):
-            return self.R
-        return self.R(k, d_k)
+        """Measurement noise covariance at time t."""
+        return evaluate_matrix(self.R, t, dt)
 
     @property
     def m_(self) -> Vector:
@@ -74,38 +77,21 @@ class ParticleFilter:
     def __get_particle_w(
         self,
         y,
-        k,
-        d_k
+        t,
+        dt
     ) -> Vector:
-        R = self._R(k, d_k)
+        R = self._R(t, dt)
         
-        residual = y - self.h(self.particles_, k, d_k)
-        w_unnormalized = multivariate_normal.pdf(residual, mean=np.zeros_like(y), cov=R)
+        residual = y - self.h(self.particles_, t, dt)
+        log_w_unnormalized = multivariate_normal.logpdf(residual, mean=np.zeros_like(y), cov=R)
 
-        return w_unnormalized / np.sum(w_unnormalized)
-   
-    def __sample_particles(
-        self,
-        y,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
-    ):
-        self.particles_ = (
-            np.random.multivariate_normal(
-                mean=np.zeros(self.state_size_),  # pyrefly: ignore
-                cov=self._Q(k, d_k),  # pyrefly: ignore
-                size=self.N_particles
-            )
-            + self.f(self.particles_, k, d_k)
-        )
-        
-        self.w_ = self.__get_particle_w(y, k, d_k)
+        return np.exp(log_w_unnormalized - logsumexp(log_w_unnormalized))
 
     def __resample(
         self,
         y,
-        k: AnyFloat | None = None,
-        d_k: AnyFloat | None = None,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
     ):
         resampled_i = np.random.choice(range(self.N_particles), p=self.w_, size=self.N_particles)
         self.particles_ = self.particles_[resampled_i]
@@ -115,77 +101,78 @@ class ParticleFilter:
         self,
         X: Matrix,  # (n_measurements, measurement_size)
         y: None = None,
+        t: Vector | None = None,  # (n_measurements,) measurement times; default t0+1, t0+2, ...
     ) :
         """
         Fit and smooth the measurements sequence X
         """
         X = validate_data(self, X)
         self._init_filter()
+        t = validate_time(t, len(X), self.t_)
         for i in range(len(X)):
-            y = X[i]  # measurement
-            self.filter_step(X[i])
+            self.filter_step(X[i], t=None if t is None else t[i])
         return self
 
     def predict(
         self,
         X: Matrix,  # (n_measurements, measurement_size)
+        t: Vector | None = None,  # (n_measurements,) measurement times; default continues from t_
     ) -> tuple[Matrix, Matrix]:
+        if not getattr(self, "_initialized", False):
+            self._init_filter()
+        t = validate_time(t, len(X), self.t_)
         state_means = []
         state_covars = []
         for i in range(len(X)):
-            y = X[i]  # measurement
-            m, P = self.filter_step(y)
+            m, P = self.filter_step(X[i], t=None if t is None else t[i])
             state_means.append(m)
             state_covars.append(P)
         return (
-            np.vstack(state_means),
-            np.vstack(state_covars)
+            np.asarray(state_means),
+            np.asarray(state_covars)
         )
 
 
     def filter_step(
         self,
         y: Vector,  # shape (measurement_size,)
-        k = None,
-        d_k = None,
+        t: float | None = None,  # time of the measurement y; default t_ + 1
+        dt: float | None = None,  # time since the last step; default t - t_
     ) -> tuple[Vector, Matrix]:
         if not getattr(self, "_initialized", False):
             self._init_filter()
-        self.__sample_particles(y, k, d_k)
-        self.__resample(y, k, d_k)
+        self.filter_prediction(t, dt)
+        return self.filter_update(y)
+
+    def filter_prediction(
+        self,
+        t: AnyFloat | None = None,  # time to predict to; default t_ + 1
+        dt: AnyFloat | None = None,  # time since the previous step; default t - t_
+    ) -> tuple[Vector, Matrix]:
+        """Propagate every particle through the dynamic model: x_k = f(x_{k-1}) + q."""
+        if not getattr(self, "_initialized", False):
+            self._init_filter()
+        t, dt = resolve_time_step(self.t_, t, dt)
+        self.particles_ = (
+            np.random.multivariate_normal(
+                mean=np.zeros(self.state_size_),  # pyrefly: ignore
+                cov=self._Q(t, dt),  # pyrefly: ignore
+                size=self.N_particles
+            )
+            + self.f(self.particles_, t, dt)
+        )
+        self.t_ = t
+        self.dt_ = dt
         return (self.m_, self.P_)
 
-    # def filter_prediction(
-    #     self,
-    #     k: AnyFloat | None = None,  # time index
-    #     d_k: AnyFloat | None = None,  # delta time
-    # ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-    #     if not getattr(self, "_initialized", False):
-    #         self._init_filter()
-    #     Fx_val = self._Fx(self.m_, k, d_k)
-    #     m = self.f(self.m_, k, d_k)
-    #     P = Fx_val @ self.P_ @ Fx_val.T + self.Q_
-    #     self.m_ = m
-    #     self.P_ = P
-    #     return (m, P)
-
-    # def filter_update(
-    #     self,
-    #     y: Vector,  # shape (measurement_size,)
-    #     m: Vector,
-    #     P: Matrix,
-    #     k: AnyFloat | None = None,  # time index
-    #     d_k: AnyFloat | None = None,  # delta time
-    # ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-    #     if not getattr(self, "_initialized", False):
-    #         self._init_filter()
-    #     Hx_val = self._Hx(m, k, d_k)
-
-    #     v = y - self.h(m, k, d_k)
-    #     S = Hx_val @ P @ Hx_val.T + self.R_
-    #     K = P @ Hx_val.T @ np.linalg.inv(S)
-    #     m = m + K @ v
-    #     P = P - K @ S @ K.T
-    #     self.m_ = m
-    #     self.P_ = P
-    #     return (m, P)
+    def filter_update(
+        self,
+        y: Vector,  # shape (measurement_size,), taken at the current time t_
+    ) -> tuple[Vector, Matrix]:
+        """Weight the particles by the measurement likelihood p(y | x) and resample."""
+        if not getattr(self, "_initialized", False):
+            self._init_filter()
+        t, dt = self.t_, self.dt_
+        self.w_ = self.__get_particle_w(y, t, dt)
+        self.__resample(y, t, dt)
+        return (self.m_, self.P_)
