@@ -55,6 +55,7 @@ class ExtendedKalmanFilter(BaseFilter):
         self.m_ = self.m0
         self.P_ = self.P0
         self.t_ = float(self.t0)  # time of the last processed step
+        self.dt_ = None  # length of the last prediction step
 
         self._initialized = True
 
@@ -125,36 +126,34 @@ class ExtendedKalmanFilter(BaseFilter):
     ) -> tuple[Vector, Matrix]:
         if not getattr(self, "_initialized", False):
             self._init_filter()
-        t, dt = resolve_time_step(self.t_, t, dt)
-        m_pred, P_pred = self.filter_prediction(t, dt)
-        m, P = self.filter_update(y, m_pred, P_pred, t, dt)
-        self.t_ = t
-        return (m, P)
+        self.filter_prediction(t, dt)
+        return self.filter_update(y)
 
     def filter_prediction(
         self,
-        t: AnyFloat | None = None,  # time of the step
-        dt: AnyFloat | None = None,  # time since the previous step
+        t: AnyFloat | None = None,  # time to predict to; default t_ + 1
+        dt: AnyFloat | None = None,  # time since the previous step; default t - t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
         if not getattr(self, "_initialized", False):
             self._init_filter()
+        t, dt = resolve_time_step(self.t_, t, dt)
         Fx_val = self._Fx(self.m_, t, dt)
         m = self.f(self.m_, t, dt)
-        P = Fx_val @ self.P_ @ Fx_val.T + self.Q_
+        P = Fx_val @ self.P_ @ Fx_val.T + self.Q_  # Q_{t-1}for now, fixed - generally we need to have it dependant on time
         self.m_ = m
         self.P_ = P
+        self.t_ = t
+        self.dt_ = dt
         return (m, P)
 
     def filter_update(
         self,
-        y: Vector,  # shape (measurement_size,)
-        m: Vector,
-        P: Matrix,
-        t: AnyFloat | None = None,  # time of the step
-        dt: AnyFloat | None = None,  # time since the previous step
+        y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
         if not getattr(self, "_initialized", False):
             self._init_filter()
+        t, dt = self.t_, self.dt_
+        m, P = self.m_, self.P_
         Hx_val = self._Hx(m, t, dt)
 
         v = y - self.h(m, t, dt)

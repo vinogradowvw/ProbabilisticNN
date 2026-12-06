@@ -12,7 +12,7 @@ from probabilisticnn.types import (
 )
 
 
-class ParticleFilter:
+class ParticleFilter(BaseFilter):
 
     def __init__(
         self,
@@ -35,12 +35,13 @@ class ParticleFilter:
     def _init_filter(self):
         self._initialized = True
         self.t_ = float(self.t0)  # time of the last processed step
+        self.dt_ = None  # length of the last prediction step
 
         state_size = self.x0.size
         self.state_size_ = state_size
 
         self.particles_ = np.random.multivariate_normal(
-            mean=self.f(self.x0, self.t_, 0.0),  # pyrefly: ignore
+            mean=self.x0,  # pyrefly: ignore
             cov=self._Q(self.t_, 0.0),  # pyrefly: ignore
             size=self.N_particles
         )
@@ -86,23 +87,6 @@ class ParticleFilter:
         w_unnormalized = multivariate_normal.pdf(residual, mean=np.zeros_like(y), cov=R)
 
         return w_unnormalized / np.sum(w_unnormalized)
-   
-    def __sample_particles(
-        self,
-        y,
-        t: AnyFloat | None = None,
-        dt: AnyFloat | None = None,
-    ):
-        self.particles_ = (
-            np.random.multivariate_normal(
-                mean=np.zeros(self.state_size_),  # pyrefly: ignore
-                cov=self._Q(t, dt),  # pyrefly: ignore
-                size=self.N_particles
-            )
-            + self.f(self.particles_, t, dt)
-        )
-        
-        self.w_ = self.__get_particle_w(y, t, dt)
 
     def __resample(
         self,
@@ -158,8 +142,38 @@ class ParticleFilter:
     ) -> tuple[Vector, Matrix]:
         if not getattr(self, "_initialized", False):
             self._init_filter()
+        self.filter_prediction(t, dt)
+        return self.filter_update(y)
+
+    def filter_prediction(
+        self,
+        t: AnyFloat | None = None,  # time to predict to; default t_ + 1
+        dt: AnyFloat | None = None,  # time since the previous step; default t - t_
+    ) -> tuple[Vector, Matrix]:
+        """Propagate every particle through the dynamic model: x_k = f(x_{k-1}) + q."""
+        if not getattr(self, "_initialized", False):
+            self._init_filter()
         t, dt = resolve_time_step(self.t_, t, dt)
-        self.__sample_particles(y, t, dt)
-        self.__resample(y, t, dt)
+        self.particles_ = (
+            np.random.multivariate_normal(
+                mean=np.zeros(self.state_size_),  # pyrefly: ignore
+                cov=self._Q(t, dt),  # pyrefly: ignore
+                size=self.N_particles
+            )
+            + self.f(self.particles_, t, dt)
+        )
         self.t_ = t
+        self.dt_ = dt
+        return (self.m_, self.P_)
+
+    def filter_update(
+        self,
+        y: Vector,  # shape (measurement_size,), taken at the current time t_
+    ) -> tuple[Vector, Matrix]:
+        """Weight the particles by the measurement likelihood p(y | x) and resample."""
+        if not getattr(self, "_initialized", False):
+            self._init_filter()
+        t, dt = self.t_, self.dt_
+        self.w_ = self.__get_particle_w(y, t, dt)
+        self.__resample(y, t, dt)
         return (self.m_, self.P_)

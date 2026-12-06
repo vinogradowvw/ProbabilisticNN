@@ -75,6 +75,7 @@ class KalmanFilter(BaseFilter):
         self.m_ = self.m0
         self.P_ = self.P0
         self.t_ = float(self.t0)  # time of the last processed step
+        self.dt_ = None  # length of the last prediction step
         t = validate_time(t, len(X), self.t_)
 
         for i in range(len(X)):
@@ -107,33 +108,32 @@ class KalmanFilter(BaseFilter):
         dt: float | None = None,  # time since the last step; default t - t_
     ) -> tuple[Vector, Matrix]:
         check_is_fitted(self)
-        t, dt = resolve_time_step(self.t_, t, dt)
-        m_pred, P_pred = self.filter_prediction(t, dt)
-        m, P = self.filter_update(y, m_pred, P_pred, t, dt)
-        self.t_ = t
-        return (m, P)
+        self.filter_prediction(t, dt)
+        return self.filter_update(y)
 
     def filter_prediction(
         self,
-        t: AnyFloat | None = None,  # time of the step
-        dt: AnyFloat | None = None,  # time since the previous step
+        t: AnyFloat | None = None,  # time to predict to; default t_ + 1
+        dt: AnyFloat | None = None,  # time since the previous step; default t - t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
         check_is_fitted(self)
+        t, dt = resolve_time_step(self.t_, t, dt)
         A_k = self.A_(t, dt)
         m = A_k @ self.m_
-        P = A_k @ self.P_ @ A_k.T
+        P = A_k @ self.P_ @ A_k.T + self.Q_  # Q_{t-1}for now, fixed - generally we need to have it dependant on time
         self.m_ = m
         self.P_ = P
+        self.t_ = t
+        self.dt_ = dt
         return (m, P)
 
     def filter_update(
         self,
-        y: Vector,  # shape (measurement_size,)
-        m: Vector,
-        P: Matrix,
-        t: AnyFloat | None = None,  # time of the step
-        dt: AnyFloat | None = None,  # time since the previous step
+        y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
+        check_is_fitted(self)
+        t, dt = self.t_, self.dt_
+        m, P = self.m_, self.P_
         H_k = self.H_(t, dt)
 
         v = y - H_k @ m

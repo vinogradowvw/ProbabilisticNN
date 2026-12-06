@@ -60,20 +60,33 @@ def validate_time(
 
 
 class BaseFilter(ABC, BaseEstimator):
-    """Common interface for Kalman-style filters."""
+    """Common interface for Bayesian filters.
+
+    A filter keeps its belief about the state internally: ``m_``/``P_`` for Kalman-style
+    filters, the particle cloud for the particle filter. ``t_`` is the time the belief
+    refers to, and ``dt_`` is the length of the last prediction step.
+
+    - ``filter_prediction(t, dt)`` moves the belief forward in time to ``t``:
+      p(x_{k-1} | y_{1:k-1}) -> p(x_k | y_{1:k-1}). Call it several times
+      without updates to forecast, or to skip a missing measurement.
+    - ``filter_update(y)`` conditions the belief on the measurement ``y`` taken at
+      the current time ``t_``: p(x_k | y_{1:k-1}) -> p(x_k | y_{1:k}).
+    - ``filter_step(y, t, dt)`` is a prediction followed by an update.
+
+    All three return the current state mean and covariance ``(m, P)``.
+    """
 
     @abstractmethod
     def filter_prediction(
         self,
-        t: AnyFloat | None = None,  # time of the step
-        dt: AnyFloat | None = None,  # time since the previous step
+        t: AnyFloat | None = None,  # time to predict to; default t_ + 1
+        dt: AnyFloat | None = None,  # time since the previous step; default t - t_
     ) -> tuple[Vector, Matrix]:
         pass
 
     @abstractmethod
     def filter_update(
         self,
-        y: Vector,  # shape (measurement_size,)
-        **kwargs,
+        y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:
         pass
