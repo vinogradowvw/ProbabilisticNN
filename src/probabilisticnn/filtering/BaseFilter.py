@@ -1,10 +1,27 @@
 from probabilisticnn.types import AnyFloat
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 import numpy as np
 from sklearn.base import BaseEstimator
 
 from probabilisticnn.types import Matrix, Vector
+
+
+def evaluate_matrix(
+    M: Matrix | Callable[[float | None, float | None], Matrix],
+    t: float | None = None,
+    dt: float | None = None,
+) -> Matrix:
+    """Value of a model matrix (A, H, Q, R, ...) at a filter step.
+
+    A matrix is either constant or a function of time ``M(t, dt)``. It is evaluated with
+    the time ``t`` of the step it belongs to and the step length ``dt``:
+
+    - ``A``, ``Q``: the transition from ``t - dt`` to ``t`` (A_{k-1}, Q_{k-1} in the model formulas);
+    - ``H``, ``R``: the measurement taken at ``t`` (H_k, R_k).
+    """
+    return M(t, dt) if callable(M) else M
 
 
 def resolve_time_step(

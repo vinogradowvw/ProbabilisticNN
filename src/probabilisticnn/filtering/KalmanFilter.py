@@ -2,7 +2,7 @@ from probabilisticnn.types import AnyFloat
 import numpy as np
 from sklearn.utils.validation import check_is_fitted, validate_data
 
-from probabilisticnn.filtering.BaseFilter import BaseFilter, resolve_time_step, validate_time
+from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
 from probabilisticnn.types import Matrix, TimeDependantMatrix, Vector
 
 
@@ -19,13 +19,13 @@ class KalmanFilter(BaseFilter):
         p(y_k | y_{1:k-1}) = N(y_k | H_k m_k^{-}, S_k)
 
     Time: k is the step index; step k happens at time t_k and time-dependant
-    matrices are called as A(t, dt), H(t, dt) with t = t_k, dt = t_k - t_{k-1}.
+    matrices are called as A(t, dt), Q(t, dt), H(t, dt), R(t, dt) with t = t_k, dt = t_k - t_{k-1}.
     """
 
     def __init__(
         self,
-        Q0: Matrix,  # shape (state_size, state_size)
-        R0: Matrix,  # shape (measurement_size, measurement_size)
+        Q0: Matrix | TimeDependantMatrix,  # shape (state_size, state_size)
+        R0: Matrix | TimeDependantMatrix,  # shape (measurement_size, measurement_size)
 
         m0: Vector,  # shape (state_size,)
         P0: Matrix,  # shape (state_size, state_size)
@@ -47,18 +47,30 @@ class KalmanFilter(BaseFilter):
         t: AnyFloat | None = None,
         dt: AnyFloat | None = None,
     ) -> Matrix:
-        if isinstance(self.H, np.ndarray):
-            return self.H
-        return self.H(t, dt)
+        return evaluate_matrix(self.H, t, dt)
 
     def A_(
         self,
         t: AnyFloat | None = None,
         dt: AnyFloat | None = None,
     ) -> Matrix:
-        if isinstance(self.A, np.ndarray):
-            return self.A
-        return self.A(t, dt)
+        return evaluate_matrix(self.A, t, dt)
+
+    def _Q(
+        self,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
+    ) -> Matrix:
+        """Process noise covariance of the transition into time t."""
+        return evaluate_matrix(self.Q0, t, dt)
+
+    def _R(
+        self,
+        t: AnyFloat | None = None,
+        dt: AnyFloat | None = None,
+    ) -> Matrix:
+        """Measurement noise covariance at time t."""
+        return evaluate_matrix(self.R0, t, dt)
 
     def fit(
         self,
@@ -70,8 +82,6 @@ class KalmanFilter(BaseFilter):
         Fit and smooth the measurements sequence X
         """
         X = validate_data(self, X)
-        self.Q_ = self.Q0
-        self.R_ = self.R0
         self.m_ = self.m0
         self.P_ = self.P0
         self.t_ = float(self.t0)  # time of the last processed step
@@ -120,7 +130,7 @@ class KalmanFilter(BaseFilter):
         t, dt = resolve_time_step(self.t_, t, dt)
         A_k = self.A_(t, dt)
         m = A_k @ self.m_
-        P = A_k @ self.P_ @ A_k.T + self.Q_  # Q_{t-1}for now, fixed - generally we need to have it dependant on time
+        P = A_k @ self.P_ @ A_k.T + self._Q(t, dt)
         self.m_ = m
         self.P_ = P
         self.t_ = t
@@ -137,7 +147,7 @@ class KalmanFilter(BaseFilter):
         H_k = self.H_(t, dt)
 
         v = y - H_k @ m
-        S =  H_k @ P @ H_k.T + self.R_
+        S =  H_k @ P @ H_k.T + self._R(t, dt)
         K = P @ H_k.T @ np.linalg.inv(S)
         m = m + K @ v
         P = P - K @ S @ K.T
