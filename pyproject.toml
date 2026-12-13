@@ -1,6 +1,6 @@
 [project]
 name = "ProbabilisticNN"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python package for Probabilistic Neural Networks, General Regression Neural Networks and Bayesian filters (Kalman, Extended Kalman, Particle)"
 readme = "README.md"
 requires-python = ">=3.12"
