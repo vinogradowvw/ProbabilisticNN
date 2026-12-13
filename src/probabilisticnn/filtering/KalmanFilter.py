@@ -1,5 +1,6 @@
 from probabilisticnn.types import AnyFloat
 import numpy as np
+from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
@@ -72,6 +73,22 @@ class KalmanFilter(BaseFilter):
         """Measurement noise covariance at time t."""
         return evaluate_matrix(self.R0, t, dt)
 
+    def _init_filter(self):
+        self.m_ = self.m0
+        self.P_ = self.P0
+        self.t_ = float(self.t0)  # time of the last processed step
+        self.dt_ = None  # length of the last prediction step
+
+        self._initialized = True
+
+    def _check_initialized(self):
+        # cheap per-step replacement for sklearn's check_is_fitted, which inspects every attribute
+        if not getattr(self, "_initialized", False):
+            raise NotFittedError(
+                f"This {type(self).__name__} instance is not fitted yet. "
+                "Call 'fit' with appropriate arguments before using this estimator."
+            )
+
     def fit(
         self,
         X: Matrix,  # (n_measurements, measurement_size)
@@ -82,10 +99,7 @@ class KalmanFilter(BaseFilter):
         Fit and smooth the measurements sequence X
         """
         X = validate_data(self, X)
-        self.m_ = self.m0
-        self.P_ = self.P0
-        self.t_ = float(self.t0)  # time of the last processed step
-        self.dt_ = None  # length of the last prediction step
+        self._init_filter()
         t = validate_time(t, len(X), self.t_)
 
         for i in range(len(X)):
@@ -117,7 +131,7 @@ class KalmanFilter(BaseFilter):
         t: float | None = None,  # time of the measurement y; default t_ + 1
         dt: float | None = None,  # time since the last step; default t - t_
     ) -> tuple[Vector, Matrix]:
-        check_is_fitted(self)
+        self._check_initialized()
         self.filter_prediction(t, dt)
         return self.filter_update(y)
 
@@ -126,7 +140,7 @@ class KalmanFilter(BaseFilter):
         t: AnyFloat | None = None,  # time to predict to; default t_ + 1
         dt: AnyFloat | None = None,  # time since the previous step; default t - t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-        check_is_fitted(self)
+        self._check_initialized()
         t, dt = resolve_time_step(self.t_, t, dt)
         A_k = self.A_(t, dt)
         m = A_k @ self.m_
@@ -141,14 +155,19 @@ class KalmanFilter(BaseFilter):
         self,
         y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-        check_is_fitted(self)
+        self._check_initialized()
         t, dt = self.t_, self.dt_
         m, P = self.m_, self.P_
         H_k = self.H_(t, dt)
 
         v = y - H_k @ m
-        S =  H_k @ P @ H_k.T + self._R(t, dt)
-        K = P @ H_k.T @ np.linalg.inv(S)
+        PHt = P @ H_k.T
+        S = H_k @ PHt + self._R(t, dt)
+        # K = P H^T S^{-1}, i.e. K S = P H^T; solve instead of an explicit inverse
+        if S.shape == (1, 1):
+            K = PHt / S
+        else:
+            K = np.linalg.solve(S.T, PHt.T).T
         m = m + K @ v
         P = P - K @ S @ K.T
         self.m_ = m
@@ -189,11 +208,7 @@ class KalmanFilter(BaseFilter):
             Smoothed state covariances.
         """
         y = validate_data(self, y)
-        # restart the filter from the initial state, like fit
-        self.m_ = self.m0
-        self.P_ = self.P0
-        self.t_ = float(self.t0)
-        self.dt_ = None
+        self._init_filter()  # restart the filter from the initial state, like fit
         t = validate_time(t, len(y), self.t_)
 
         m_pred, P_pred, m_filt, P_filt, A_next = [], [], [], [], []
