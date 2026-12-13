@@ -155,3 +155,68 @@ class KalmanFilter(BaseFilter):
         self.P_ = P
         return (m, P)
 
+    def smooth(
+        self,
+        y: Matrix,  # (n_measurements, measurement_size)
+        t: Vector | None = None,  # (n_measurements,) measurement times; default t0+1, t0+2, ...
+    ) -> tuple[Matrix, Matrix]:
+        """Rauch-Tung-Striebel smoother: p(x_k | y_{1:T}) = N(x_k | m_k^s, P_k^s) for every step k.
+
+        1. Filter the measurements ``y`` from the initial state ``m0``, ``P0`` and store the
+           predicted (m_k^-, P_k^-) and filtered (m_k, P_k) moments of every step. Like ``fit``,
+           this restarts the filter, so afterwards the filter is in the state after the last
+           measurement.
+        2. Going backwards from m_T^s = m_T, P_T^s = P_T:
+
+               G_k   = P_k A_k^T (P_{k+1}^-)^{-1}
+               m_k^s = m_k + G_k (m_{k+1}^s - m_{k+1}^-)
+               P_k^s = P_k + G_k (P_{k+1}^s - P_{k+1}^-) G_k^T
+
+           where A_k is the dynamic matrix of the transition from step k to step k + 1.
+
+        Parameters
+        ----------
+        y : array of shape (n_measurements, measurement_size)
+            Measurements.
+        t : array of shape (n_measurements,), optional
+            Measurement times, strictly increasing; by default ``t0 + 1, t0 + 2, ...``.
+
+        Returns
+        -------
+        m_smooth : array of shape (n_measurements, state_size)
+            Smoothed state means.
+        P_smooth : array of shape (n_measurements, state_size, state_size)
+            Smoothed state covariances.
+        """
+        y = validate_data(self, y)
+        # restart the filter from the initial state, like fit
+        self.m_ = self.m0
+        self.P_ = self.P0
+        self.t_ = float(self.t0)
+        self.dt_ = None
+        t = validate_time(t, len(y), self.t_)
+
+        m_pred, P_pred, m_filt, P_filt, A_next = [], [], [], [], []
+        for i in range(len(y)):
+            m_minus, P_minus = self.filter_prediction(t=None if t is None else t[i])
+            # A of the transition into this step, as used by filter_prediction
+            A_next.append(self.A_(self.t_, self.dt_))
+            m, P = self.filter_update(y[i])
+            m_pred.append(m_minus)
+            P_pred.append(P_minus)
+            m_filt.append(m)
+            P_filt.append(P)
+
+        n = len(y)
+        m_smooth = [None] * n
+        P_smooth = [None] * n
+        m_smooth[-1], P_smooth[-1] = m_filt[-1], P_filt[-1]
+        for k in range(n - 2, -1, -1):
+            A_k = A_next[k + 1]  # transition k -> k + 1
+            # G = P_k A^T (P_{k+1}^-)^{-1}; both covariances are symmetric, so G^T = solve(P_{k+1}^-, A P_k)
+            G = np.linalg.solve(P_pred[k + 1], A_k @ P_filt[k]).T
+            m_smooth[k] = m_filt[k] + G @ (m_smooth[k + 1] - m_pred[k + 1])
+            P_smooth[k] = P_filt[k] + G @ (P_smooth[k + 1] - P_pred[k + 1]) @ G.T
+
+        return np.asarray(m_smooth), np.asarray(P_smooth)
+
