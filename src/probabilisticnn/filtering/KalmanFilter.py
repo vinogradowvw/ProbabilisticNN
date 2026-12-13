@@ -1,5 +1,6 @@
 from probabilisticnn.types import AnyFloat
 import numpy as np
+from sklearn.exceptions import NotFittedError
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
@@ -72,6 +73,22 @@ class KalmanFilter(BaseFilter):
         """Measurement noise covariance at time t."""
         return evaluate_matrix(self.R0, t, dt)
 
+    def _init_filter(self):
+        self.m_ = self.m0
+        self.P_ = self.P0
+        self.t_ = float(self.t0)  # time of the last processed step
+        self.dt_ = None  # length of the last prediction step
+
+        self._initialized = True
+
+    def _check_initialized(self):
+        # cheap per-step replacement for sklearn's check_is_fitted, which inspects every attribute
+        if not getattr(self, "_initialized", False):
+            raise NotFittedError(
+                f"This {type(self).__name__} instance is not fitted yet. "
+                "Call 'fit' with appropriate arguments before using this estimator."
+            )
+
     def fit(
         self,
         X: Matrix,  # (n_measurements, measurement_size)
@@ -82,10 +99,7 @@ class KalmanFilter(BaseFilter):
         Fit and smooth the measurements sequence X
         """
         X = validate_data(self, X)
-        self.m_ = self.m0
-        self.P_ = self.P0
-        self.t_ = float(self.t0)  # time of the last processed step
-        self.dt_ = None  # length of the last prediction step
+        self._init_filter()
         t = validate_time(t, len(X), self.t_)
 
         for i in range(len(X)):
@@ -117,7 +131,7 @@ class KalmanFilter(BaseFilter):
         t: float | None = None,  # time of the measurement y; default t_ + 1
         dt: float | None = None,  # time since the last step; default t - t_
     ) -> tuple[Vector, Matrix]:
-        check_is_fitted(self)
+        self._check_initialized()
         self.filter_prediction(t, dt)
         return self.filter_update(y)
 
@@ -126,7 +140,7 @@ class KalmanFilter(BaseFilter):
         t: AnyFloat | None = None,  # time to predict to; default t_ + 1
         dt: AnyFloat | None = None,  # time since the previous step; default t - t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-        check_is_fitted(self)
+        self._check_initialized()
         t, dt = resolve_time_step(self.t_, t, dt)
         A_k = self.A_(t, dt)
         m = A_k @ self.m_
@@ -141,17 +155,83 @@ class KalmanFilter(BaseFilter):
         self,
         y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:  # shape ((state_size,), (state_size, state_size))
-        check_is_fitted(self)
+        self._check_initialized()
         t, dt = self.t_, self.dt_
         m, P = self.m_, self.P_
         H_k = self.H_(t, dt)
 
         v = y - H_k @ m
-        S =  H_k @ P @ H_k.T + self._R(t, dt)
-        K = P @ H_k.T @ np.linalg.inv(S)
+        PHt = P @ H_k.T
+        S = H_k @ PHt + self._R(t, dt)
+        # K = P H^T S^{-1}, i.e. K S = P H^T; solve instead of an explicit inverse
+        if S.shape == (1, 1):
+            K = PHt / S
+        else:
+            K = np.linalg.solve(S.T, PHt.T).T
         m = m + K @ v
         P = P - K @ S @ K.T
         self.m_ = m
         self.P_ = P
         return (m, P)
+
+    def smooth(
+        self,
+        y: Matrix,  # (n_measurements, measurement_size)
+        t: Vector | None = None,  # (n_measurements,) measurement times; default t0+1, t0+2, ...
+    ) -> tuple[Matrix, Matrix]:
+        """Rauch-Tung-Striebel smoother: p(x_k | y_{1:T}) = N(x_k | m_k^s, P_k^s) for every step k.
+
+        1. Filter the measurements ``y`` from the initial state ``m0``, ``P0`` and store the
+           predicted (m_k^-, P_k^-) and filtered (m_k, P_k) moments of every step. Like ``fit``,
+           this restarts the filter, so afterwards the filter is in the state after the last
+           measurement.
+        2. Going backwards from m_T^s = m_T, P_T^s = P_T:
+
+               G_k   = P_k A_k^T (P_{k+1}^-)^{-1}
+               m_k^s = m_k + G_k (m_{k+1}^s - m_{k+1}^-)
+               P_k^s = P_k + G_k (P_{k+1}^s - P_{k+1}^-) G_k^T
+
+           where A_k is the dynamic matrix of the transition from step k to step k + 1.
+
+        Parameters
+        ----------
+        y : array of shape (n_measurements, measurement_size)
+            Measurements.
+        t : array of shape (n_measurements,), optional
+            Measurement times, strictly increasing; by default ``t0 + 1, t0 + 2, ...``.
+
+        Returns
+        -------
+        m_smooth : array of shape (n_measurements, state_size)
+            Smoothed state means.
+        P_smooth : array of shape (n_measurements, state_size, state_size)
+            Smoothed state covariances.
+        """
+        y = validate_data(self, y)
+        self._init_filter()  # restart the filter from the initial state, like fit
+        t = validate_time(t, len(y), self.t_)
+
+        m_pred, P_pred, m_filt, P_filt, A_next = [], [], [], [], []
+        for i in range(len(y)):
+            m_minus, P_minus = self.filter_prediction(t=None if t is None else t[i])
+            # A of the transition into this step, as used by filter_prediction
+            A_next.append(self.A_(self.t_, self.dt_))
+            m, P = self.filter_update(y[i])
+            m_pred.append(m_minus)
+            P_pred.append(P_minus)
+            m_filt.append(m)
+            P_filt.append(P)
+
+        n = len(y)
+        m_smooth = [None] * n
+        P_smooth = [None] * n
+        m_smooth[-1], P_smooth[-1] = m_filt[-1], P_filt[-1]
+        for k in range(n - 2, -1, -1):
+            A_k = A_next[k + 1]  # transition k -> k + 1
+            # G = P_k A^T (P_{k+1}^-)^{-1}; both covariances are symmetric, so G^T = solve(P_{k+1}^-, A P_k)
+            G = np.linalg.solve(P_pred[k + 1], A_k @ P_filt[k]).T
+            m_smooth[k] = m_filt[k] + G @ (m_smooth[k + 1] - m_pred[k + 1])
+            P_smooth[k] = P_filt[k] + G @ (P_smooth[k + 1] - P_pred[k + 1]) @ G.T
+
+        return np.asarray(m_smooth), np.asarray(P_smooth)
 
