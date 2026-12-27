@@ -1,3 +1,4 @@
+from scipy.stats import multivariate_normal
 """Тесты передачи времени (t, dt) в фильтры и сохранения последнего шага t_.
 """
 import numpy as np
@@ -42,7 +43,7 @@ def _kf(A, t0=0.0):
 
 def _pf(f, t0=0.0):
     return ParticleFilter(
-        Q=np.eye(1), R=np.eye(1), x0=np.zeros(1),
+        x_noise=multivariate_normal, x_noise_params={"cov": np.eye(1)}, y_noise=multivariate_normal, y_noise_params={"cov": np.eye(1)}, x0=np.zeros(1),
         f=f, h=lambda x, t, dt: x, N_particles=50, t0=t0,
     )
 
@@ -260,7 +261,7 @@ def test_kf_evaluates_R_at_step_time():
 def test_pf_evaluates_Q_and_R_at_step_time():
     np.random.seed(0)
     Q, R = TimeRecorder(np.eye(1)), TimeRecorder(np.eye(1))
-    pf = ParticleFilter(Q=Q, R=R, x0=np.zeros(1), f=lambda x, t, dt: x, h=lambda x, t, dt: x,
+    pf = ParticleFilter(x_noise=multivariate_normal, x_noise_params={"cov": Q}, y_noise=multivariate_normal, y_noise_params={"cov": R}, x0=np.zeros(1), f=lambda x, t, dt: x, h=lambda x, t, dt: x,
                         N_particles=20, t0=1.0)
     pf.predict(np.zeros((2, 1)), t=[2.0, 4.0])
     # first Q call is the initialisation of the particle cloud at t0

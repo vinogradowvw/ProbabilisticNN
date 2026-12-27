@@ -1,3 +1,4 @@
+from scipy.stats import multivariate_normal
 """Тесты сглаживания ParticleFilter.smooth (FFBSi): сравнение с точным RTS-сглаживанием
 на линейно-гауссовой модели.
 """
@@ -62,7 +63,7 @@ def _kalman_rts(y, A, H, Q, R, m0, P0):
 
 def _particle_filter(A, H, Q, R):
     return ParticleFilter(
-        Q=Q, R=R, x0=np.zeros(A.shape[0]),
+        x_noise=multivariate_normal, x_noise_params={"cov": Q}, y_noise=multivariate_normal, y_noise_params={"cov": R}, x0=np.zeros(A.shape[0]),
         f=lambda x, t, dt: x @ A.T,
         h=lambda x, t, dt: x @ H.T,
         N_particles=N_PARTICLES,

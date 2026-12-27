@@ -1,13 +1,12 @@
 import numpy as np
-from scipy.stats import multivariate_normal
 from scipy.special import logsumexp
+from scipy.stats import rv_continuous
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
 from probabilisticnn.types import (
     AnyFloat,
     FilterModelFunction,
-    TimeDependantMatrix,
     Matrix,
     Vector,
 )
@@ -17,21 +16,62 @@ class ParticleFilter(BaseFilter):
 
     def __init__(
         self,
-        Q: Matrix | TimeDependantMatrix,  # shape (state_size, state_size)
-        R: Matrix | TimeDependantMatrix,  # shape (measurement_size, measurement_size)
+        x_noise, x_noise_params,  # scipy distribution classes and its parameters
+        y_noise, y_noise_params,  
         x0: Vector,  # shape (state_size,)
         f: FilterModelFunction,  # dynamic model function
         h: FilterModelFunction,  # measurement model function
         N_particles: int,
         t0: float = 0.0,  # time of the initial state x0
     ) -> None:
-        self.Q = Q
-        self.R = R
+        self.x_noise, self.x_noise_params = x_noise, x_noise_params
+        self.y_noise, self.y_noise_params = y_noise, y_noise_params
         self.f = f
         self.h = h
         self.x0 = x0
         self.N_particles = N_particles
         self.t0 = t0
+
+    def _noise_params(self, params, t, dt):
+        return {k: evaluate_matrix(v, t, dt) for k, v in params.items()}
+
+    def __noise_sample(self, distr, noise_params, size, dim, t, dt):
+        """Draw ``size`` noise vectors of dimension ``dim``; always returns shape (size, dim)."""
+        if not hasattr(distr, "rvs"):
+            raise TypeError("Noise distribution must have rvs(size=..., **params) method for sampling")
+        params = self._noise_params(noise_params, t, dt)
+        if isinstance(distr, rv_continuous):
+            # univariate distribution: independent noise for every component
+            noise = distr.rvs(size=(size, dim), **params)
+        else:
+            # multivariate distribution: one joint draw per vector
+            noise = distr.rvs(size=size, **params)
+        # scipy squeezes axes of length 1 (dim == 1 or size == 1)
+        return np.reshape(noise, (size, dim))
+
+    def _x_noise_sample(self, size, t, dt):
+        return self.__noise_sample(self.x_noise, self.x_noise_params, size, self.state_size_, t, dt)
+
+    def _y_noise_sample(self, size, dim, t, dt):
+        return self.__noise_sample(self.y_noise, self.y_noise_params, size, dim, t, dt)
+
+    def __noise_logpdf(self, distr, noise_params, v, t, dt):
+        """Log-density of noise vectors ``v`` of shape (..., dim); returns shape (...)."""
+        if not hasattr(distr, "logpdf"):
+            raise TypeError("Noise distribution must have logpdf(x, **params) method")
+        params = self._noise_params(noise_params, t, dt)
+        logp = np.asarray(distr.logpdf(v, **params))
+        if isinstance(distr, rv_continuous):
+            # independent components: joint log-density is the sum over components
+            logp = logp.sum(axis=-1)
+        # multivariate scipy distributions squeeze the output for a single vector
+        return np.reshape(logp, np.shape(v)[:-1])
+
+    def _x_noise_logpdf(self, x, t, dt):
+        return self.__noise_logpdf(self.x_noise, self.x_noise_params, x, t, dt)
+
+    def _y_noise_logpdf(self, y, t, dt):
+        return self.__noise_logpdf(self.y_noise, self.y_noise_params, y, t, dt)
 
     def _init_filter(self):
         self._initialized = True
@@ -41,28 +81,8 @@ class ParticleFilter(BaseFilter):
         state_size = self.x0.size
         self.state_size_ = state_size
 
-        self.particles_ = np.random.multivariate_normal(
-            mean=self.x0,  # pyrefly: ignore
-            cov=self._Q(self.t_, 0.0),  # pyrefly: ignore
-            size=self.N_particles
-        )
+        self.particles_ = self.x0 + self._x_noise_sample(self.N_particles, self.t_, 0.0)
         self.w_ = np.array(np.ones((self.N_particles))) / self.N_particles
-
-    def _Q(
-        self,
-        t: AnyFloat | None = None,
-        dt: AnyFloat | None = None,
-    ) -> Matrix:
-        """Process noise covariance of the transition into time t."""
-        return evaluate_matrix(self.Q, t, dt)
-
-    def _R(
-        self,
-        t: AnyFloat | None = None,
-        dt: AnyFloat | None = None,
-    ) -> Matrix:
-        """Measurement noise covariance at time t."""
-        return evaluate_matrix(self.R, t, dt)
 
     @property
     def m_(self) -> Vector:
@@ -80,10 +100,8 @@ class ParticleFilter(BaseFilter):
         t,
         dt
     ) -> Vector:
-        R = self._R(t, dt)
-        
         residual = y - self.h(self.particles_, t, dt)
-        log_w_unnormalized = multivariate_normal.logpdf(residual, mean=np.zeros_like(y), cov=R)
+        log_w_unnormalized = self._y_noise_logpdf(residual, t, dt)
 
         return np.exp(log_w_unnormalized - logsumexp(log_w_unnormalized))
 
@@ -153,14 +171,7 @@ class ParticleFilter(BaseFilter):
         if not getattr(self, "_initialized", False):
             self._init_filter()
         t, dt = resolve_time_step(self.t_, t, dt)
-        self.particles_ = (
-            np.random.multivariate_normal(
-                mean=np.zeros(self.state_size_),  # pyrefly: ignore
-                cov=self._Q(t, dt),  # pyrefly: ignore
-                size=self.N_particles
-            )
-            + self.f(self.particles_, t, dt)
-        )
+        self.particles_ = self.f(self.particles_, t, dt) + self._x_noise_sample(self.N_particles, t, dt)
         self.t_ = t
         self.dt_ = dt
         return (self.m_, self.P_)
@@ -238,9 +249,7 @@ class ParticleFilter(BaseFilter):
 
             x_sm = smoothed_particles[i+1]  # shape (n_traces, state_shape)
             residuals = x_sm[:, None, :] - self.f(x_fil_t, t_1, dt)[None, :, :]
-            Q = self._Q(t_1, dt)
-
-            log_p_x_sm_given_x = multivariate_normal.logpdf(residuals, cov=Q)
+            log_p_x_sm_given_x = self._x_noise_logpdf(residuals, t_1, dt)
             log_w_sm_unnormalized = log_p_x_sm_given_x + np.log(w_fil_t)
             w_sm = np.exp(log_w_sm_unnormalized - logsumexp(log_w_sm_unnormalized, axis=1, keepdims=True))
 
