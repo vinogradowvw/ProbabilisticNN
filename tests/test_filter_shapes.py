@@ -1,7 +1,7 @@
-from scipy.stats import multivariate_normal
 """Тесты форм выходов predict у фильтров: m — (n, state_size), P — (n, state_size, state_size).
 """
 import numpy as np
+from scipy.stats import multivariate_normal
 import pytest
 
 from probabilisticnn.filtering.ExtendedKalmanFilter import ExtendedKalmanFilter

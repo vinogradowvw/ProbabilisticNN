@@ -1,7 +1,7 @@
-from scipy.stats import multivariate_normal
 """Тесты передачи времени (t, dt) в фильтры и сохранения последнего шага t_.
 """
 import numpy as np
+from scipy.stats import multivariate_normal
 import pytest
 
 from probabilisticnn.filtering.BaseFilter import resolve_time_step, validate_time

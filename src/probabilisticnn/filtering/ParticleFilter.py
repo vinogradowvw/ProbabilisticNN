@@ -1,6 +1,7 @@
 import numpy as np
+from scipy.linalg import solve_triangular
 from scipy.special import logsumexp
-from scipy.stats import rv_continuous
+from scipy.stats import multivariate_normal, rv_continuous
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
@@ -72,6 +73,46 @@ class ParticleFilter(BaseFilter):
 
     def _y_noise_logpdf(self, y, t, dt):
         return self.__noise_logpdf(self.y_noise, self.y_noise_params, y, t, dt)
+
+    def __gaussian_x_noise(self, t, dt):
+        """Cholesky factor and mean of the process noise, if it is a plain ``multivariate_normal``.
+
+        Returns ``(L, mean)`` with ``cov = L @ L.T`` when ``x_noise`` is ``scipy.stats.multivariate_normal``
+        with array ``mean``/``cov`` parameters and a positive definite covariance, otherwise ``None``.
+        """
+        if self.x_noise is not multivariate_normal or not set(self.x_noise_params) <= {"mean", "cov"}:
+            return None
+        params = self._noise_params(self.x_noise_params, t, dt)
+        d = self.state_size_
+        try:
+            cov = np.asarray(params.get("cov", 1.0), dtype=float)
+            mean = np.broadcast_to(np.asarray(params.get("mean", 0.0), dtype=float), (d,))
+            if cov.ndim == 0:  # same conventions as scipy: scalar -> c * I, vector -> diagonal
+                cov = cov * np.eye(d)
+            elif cov.ndim == 1:
+                cov = np.diag(cov)
+            L = np.linalg.cholesky(cov)
+        except (TypeError, ValueError, np.linalg.LinAlgError):  # e.g. a scipy Covariance object or singular cov
+            return None
+        return L, mean
+
+    def _transition_log_kernel(self, x_next, fx, t, dt):
+        """Log-density ``log p(x_next[j] | x[i])`` of every pair, up to a constant in each row.
+
+        x_next: (M, d) states at time t, fx: (N, d) values ``f(x, t, dt)`` of the particles at the
+        previous step. Returns (M, N). For a Gaussian process noise the squared Mahalanobis distances
+        are expanded into a matrix product, so no (M, N, d) array of residuals is built.
+        """
+        gaussian = self.__gaussian_x_noise(t, dt)
+        if gaussian is None:
+            return self._x_noise_logpdf(x_next[:, None, :] - fx[None, :, :], t, dt)
+        L, mean = gaussian
+        L_inv_T = solve_triangular(L, np.eye(len(L)), lower=True).T  # (d, d); cheaper than solving for M + N vectors
+        c = fx.mean(axis=0)  # centering keeps the expansion accurate when the states are far from 0
+        a = (x_next - mean - c) @ L_inv_T  # (M, d) whitened
+        b = (fx - c) @ L_inv_T  # (N, d) whitened
+        # -1/2 ||a_j - b_i||^2 = a_j . b_i - 1/2 ||b_i||^2 - 1/2 ||a_j||^2; the last term is constant in row j
+        return a @ b.T - 0.5 * np.einsum("ij,ij->i", b, b)
 
     def _init_filter(self):
         self._initialized = True
@@ -229,36 +270,35 @@ class ParticleFilter(BaseFilter):
         self._init_filter()
         t = validate_time(t, len(y), self.t_)
         for i in range(len(y)):
-            self.filter_step(y[i], t=None if t is None else t[i])
-            p = self.particles_
-            w = self.w_
-            filtered_particles[i] = (p, w)
+            # filter_step, split up to keep the weighted cloud before resampling: its N particles
+            # are distinct (resampled ones repeat) and it carries less Monte Carlo noise
+            self.filter_prediction(t=None if t is None else t[i])
+            self.w_ = self.__get_particle_w(y[i], self.t_, self.dt_)
+            filtered_particles[i] = (self.particles_, self.w_)
             step_times[i] = (self.t_, self.dt_)
+            self.__resample(y[i], self.t_, self.dt_)
 
-        # sample for the latest timestep with the weights give by filter
-        idx = np.random.choice(len(self.w_), p=self.w_, size=n_trajectories)
-        x_sm = self.particles_[idx]
-        smoothed_particles[-1] = x_sm
+        # sample the last step from the filtering distribution
+        x_last, w_last = filtered_particles[-1]
+        idx = np.random.choice(len(w_last), p=w_last, size=n_trajectories)
+        smoothed_particles[-1] = x_last[idx]
 
         for i in range(len(y)-2, -1, -1):
-            # compute new weights as filtering_weight * p(x_sm_k+1 | x_k)
+            # pick particle i of step k with probability ~ w_k^i * p(x_{k+1} | x_k^i)
             x_fil_t, w_fil_t = filtered_particles[i]
-
-            traces_i = []
             t_1, dt = step_times[i+1]
 
-            x_sm = smoothed_particles[i+1]  # shape (n_traces, state_shape)
-            residuals = x_sm[:, None, :] - self.f(x_fil_t, t_1, dt)[None, :, :]
-            log_p_x_sm_given_x = self._x_noise_logpdf(residuals, t_1, dt)
-            log_w_sm_unnormalized = log_p_x_sm_given_x + np.log(w_fil_t)
-            w_sm = np.exp(log_w_sm_unnormalized - logsumexp(log_w_sm_unnormalized, axis=1, keepdims=True))
+            x_sm = smoothed_particles[i+1]  # (n_trajectories, state_size)
+            log_p_x_sm_given_x = self._transition_log_kernel(x_sm, self.f(x_fil_t, t_1, dt), t_1, dt)
+            with np.errstate(divide="ignore"):  # weights that underflowed to 0 are never picked
+                log_w_sm_unnormalized = log_p_x_sm_given_x + np.log(w_fil_t)
 
-            # vectorized draw
+            # draw from the unnormalized weights: shifting by the row maximum is enough against overflow,
+            # and comparing the cumulative sum with u * total replaces the normalization (no logsumexp)
+            w_sm = np.exp(log_w_sm_unnormalized - log_w_sm_unnormalized.max(axis=-1, keepdims=True))
             cdf = np.cumsum(w_sm, axis=-1)
-            cdf[..., -1] = 1.0
-            u = np.random.random(size=cdf.shape[:-1] + (1,))
-            idx = (np.argmax(cdf > u, axis=-1))
-            traces_i = (x_fil_t[idx])
-            smoothed_particles[i] = traces_i
+            u = np.random.random(size=(len(cdf), 1)) * cdf[:, -1:]
+            idx = np.argmax(cdf > u, axis=-1)
+            smoothed_particles[i] = x_fil_t[idx]
 
         return smoothed_particles
