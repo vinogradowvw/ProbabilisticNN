@@ -225,6 +225,7 @@ print(m.shape, P.shape)                             # (2, 2) (2, 2, 2)
 
 ```python
 import numpy as np
+from scipy.stats import multivariate_normal
 
 from probabilisticnn.filtering.ExtendedKalmanFilter import ExtendedKalmanFilter
 from probabilisticnn.filtering.ParticleFilter import ParticleFilter
@@ -244,12 +245,17 @@ t = np.array([1.0, 2.0, 3.0, 4.0])  # measurement times, optional
 ekf = ExtendedKalmanFilter(Q0=np.eye(1), R0=np.eye(1), m0=np.zeros(1), P0=np.eye(1), f=f, h=h)
 ekf.fit(y, t=t)
 
-pf = ParticleFilter(Q=np.eye(1), R=np.eye(1), x0=np.zeros(1), f=f, h=h, N_particles=1000)
+pf = ParticleFilter(
+    x_noise=multivariate_normal, x_noise_params={"cov": np.eye(1)},  # process noise
+    y_noise=multivariate_normal, y_noise_params={"cov": np.eye(1)},  # measurement noise
+    x0=np.zeros(1), f=f, h=h, N_particles=1000,
+)
 pf.fit(y, t=t)
 ```
 
 `ExtendedKalmanFilter` computes the jacobians of `f` and `h` numerically unless `Fx` and `Hx` are given.
 `ParticleFilter` calls `f` and `h` with all particles at once, so they must accept an array of shape `(N_particles, state_size)`.
+Its noise can be any `scipy.stats` distribution with `rvs` and `logpdf`, given together with a dict of its parameters.
 
 ## Acceleration with `numba`
 
