@@ -1,6 +1,5 @@
 import numpy as np
 from scipy.linalg import solve_triangular
-from scipy.special import logsumexp
 from scipy.stats import multivariate_normal, rv_continuous
 from sklearn.utils.validation import check_is_fitted, validate_data
 
@@ -24,6 +23,7 @@ class ParticleFilter(BaseFilter):
         h: FilterModelFunction,  # measurement model function
         N_particles: int,
         t0: float = 0.0,  # time of the initial state x0
+        resample_threshold: float = 0.5,  # resample when ESS < resample_threshold * N_particles; 1.0 = every step
     ) -> None:
         self.x_noise, self.x_noise_params = x_noise, x_noise_params
         self.y_noise, self.y_noise_params = y_noise, y_noise_params
@@ -32,6 +32,7 @@ class ParticleFilter(BaseFilter):
         self.x0 = x0
         self.N_particles = N_particles
         self.t0 = t0
+        self.resample_threshold = resample_threshold
 
     def _noise_params(self, params, t, dt):
         return {k: evaluate_matrix(v, t, dt) for k, v in params.items()}
@@ -51,6 +52,11 @@ class ParticleFilter(BaseFilter):
         return np.reshape(noise, (size, dim))
 
     def _x_noise_sample(self, size, t, dt):
+        gaussian = self.__gaussian_x_noise(t, dt)
+        if gaussian is not None:
+            # multivariate_normal.rvs validates and decomposes the covariance on every call
+            L, mean = gaussian
+            return mean + np.random.standard_normal((size, self.state_size_)) @ L.T
         return self.__noise_sample(self.x_noise, self.x_noise_params, size, self.state_size_, t, dt)
 
     def _y_noise_sample(self, size, dim, t, dt):
@@ -141,10 +147,13 @@ class ParticleFilter(BaseFilter):
         t,
         dt
     ) -> Vector:
+        """Posterior weights w_k ~ w_{k-1} * p(y | x_k), normalized."""
         residual = y - self.h(self.particles_, t, dt)
-        log_w_unnormalized = self._y_noise_logpdf(residual, t, dt)
-
-        return np.exp(log_w_unnormalized - logsumexp(log_w_unnormalized))
+        with np.errstate(divide="ignore"):  # a weight that underflowed to 0 stays 0
+            log_w_unnormalized = np.log(self.w_) + self._y_noise_logpdf(residual, t, dt)
+        # shifting by the maximum is enough against overflow; cheaper than logsumexp
+        w = np.exp(log_w_unnormalized - log_w_unnormalized.max())
+        return w / w.sum()
 
     def __resample(
         self,
@@ -152,9 +161,15 @@ class ParticleFilter(BaseFilter):
         t: AnyFloat | None = None,
         dt: AnyFloat | None = None,
     ):
-        resampled_i = np.random.choice(range(self.N_particles), p=self.w_, size=self.N_particles)
+        """Systematic resampling, done only when the effective sample size 1 / sum(w^2) is too small."""
+        N = self.N_particles
+        if 1.0 / np.sum(self.w_ ** 2) >= self.resample_threshold * N:
+            return
+        # one uniform shifted over N equal strata: O(N) and less resampling noise than multinomial
+        positions = (np.random.random() + np.arange(N)) / N
+        resampled_i = np.minimum(np.searchsorted(np.cumsum(self.w_), positions), N - 1)
         self.particles_ = self.particles_[resampled_i]
-        self.w_ = np.ones((self.N_particles)) / self.N_particles
+        self.w_ = np.full(N, 1.0 / N)
 
     def fit(
         self,
@@ -221,7 +236,7 @@ class ParticleFilter(BaseFilter):
         self,
         y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:
-        """Weight the particles by the measurement likelihood p(y | x) and resample."""
+        """Weight the particles by the measurement likelihood p(y | x); resample if the weights degenerate."""
         if not getattr(self, "_initialized", False):
             self._init_filter()
         t, dt = self.t_, self.dt_
