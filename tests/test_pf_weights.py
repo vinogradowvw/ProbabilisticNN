@@ -9,7 +9,7 @@ from probabilisticnn.filtering.ParticleFilter import ParticleFilter
 
 def _pf(state_size, R_scale, N_particles=100):
     return ParticleFilter(
-        Q=np.eye(state_size), R=R_scale * np.eye(state_size), x0=np.zeros(state_size),
+        x_noise=multivariate_normal, x_noise_params={"cov": np.eye(state_size)}, y_noise=multivariate_normal, y_noise_params={"cov": R_scale * np.eye(state_size)}, x0=np.zeros(state_size),
         f=lambda x, t, dt: x, h=lambda x, t, dt: x, N_particles=N_particles,
     )
 

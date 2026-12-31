@@ -2,6 +2,7 @@
 на линейно-гауссовой модели.
 """
 import numpy as np
+from scipy.stats import multivariate_normal
 import pytest
 
 from probabilisticnn.filtering.ParticleFilter import ParticleFilter
@@ -62,7 +63,7 @@ def _kalman_rts(y, A, H, Q, R, m0, P0):
 
 def _particle_filter(A, H, Q, R):
     return ParticleFilter(
-        Q=Q, R=R, x0=np.zeros(A.shape[0]),
+        x_noise=multivariate_normal, x_noise_params={"cov": Q}, y_noise=multivariate_normal, y_noise_params={"cov": R}, x0=np.zeros(A.shape[0]),
         f=lambda x, t, dt: x @ A.T,
         h=lambda x, t, dt: x @ H.T,
         N_particles=N_PARTICLES,
@@ -135,3 +136,25 @@ def test_filter_state_after_smoothing_matches_fit():
 
     assert smoothed.t_ == fitted.t_ == float(T)
     np.testing.assert_allclose(smoothed.particles_, fitted.particles_)
+
+
+@pytest.mark.parametrize("params", [
+    {"cov": np.array([[0.5, 0.2], [0.2, 0.3]])},
+    {"cov": np.array([0.5, 0.3]), "mean": np.array([0.1, -0.2])},
+    {"cov": lambda t, dt: dt * np.eye(2)},
+])
+def test_gaussian_transition_kernel_matches_logpdf(params):
+    """The matrix-product kernel for multivariate_normal equals logpdf up to a constant in each row."""
+    rng = np.random.default_rng(0)
+    pf = ParticleFilter(
+        x_noise=multivariate_normal, x_noise_params=params, y_noise=multivariate_normal, y_noise_params={"cov": 1.0},
+        x0=np.zeros(2), f=lambda x, t, dt: x, h=lambda x, t, dt: x, N_particles=10,
+    )
+    pf._init_filter()
+    x_next = 100 + rng.normal(size=(7, 2))  # far from the origin: checks the expansion stays accurate
+    fx = 100 + rng.normal(size=(11, 2))
+
+    fast = pf._transition_log_kernel(x_next, fx, 3.0, 2.0)
+    exact = pf._x_noise_logpdf(x_next[:, None, :] - fx[None, :, :], 3.0, 2.0)
+    diff = fast - exact
+    np.testing.assert_allclose(diff, diff[:, :1] * np.ones_like(diff), atol=1e-8)

@@ -1,6 +1,7 @@
 """Тесты форм выходов predict у фильтров: m — (n, state_size), P — (n, state_size, state_size).
 """
 import numpy as np
+from scipy.stats import multivariate_normal
 import pytest
 
 from probabilisticnn.filtering.ExtendedKalmanFilter import ExtendedKalmanFilter
@@ -34,7 +35,7 @@ def _make_filter(name, state_size):
             Fx=lambda m, t, dt: A, Hx=lambda m, t, dt: H,
         )
     if name == "pf":
-        return ParticleFilter(Q=Q, R=R, x0=m0, f=f, h=h, N_particles=200)
+        return ParticleFilter(x_noise=multivariate_normal, x_noise_params={"cov": Q}, y_noise=multivariate_normal, y_noise_params={"cov": R}, x0=m0, f=f, h=h, N_particles=200)
     raise ValueError(name)
 
 

@@ -1,13 +1,12 @@
 import numpy as np
-from scipy.stats import multivariate_normal
-from scipy.special import logsumexp
+from scipy.linalg import solve_triangular
+from scipy.stats import multivariate_normal, rv_continuous
 from sklearn.utils.validation import check_is_fitted, validate_data
 
 from probabilisticnn.filtering.BaseFilter import BaseFilter, evaluate_matrix, resolve_time_step, validate_time
 from probabilisticnn.types import (
     AnyFloat,
     FilterModelFunction,
-    TimeDependantMatrix,
     Matrix,
     Vector,
 )
@@ -17,21 +16,109 @@ class ParticleFilter(BaseFilter):
 
     def __init__(
         self,
-        Q: Matrix | TimeDependantMatrix,  # shape (state_size, state_size)
-        R: Matrix | TimeDependantMatrix,  # shape (measurement_size, measurement_size)
+        x_noise, x_noise_params,  # scipy distribution classes and its parameters
+        y_noise, y_noise_params,  
         x0: Vector,  # shape (state_size,)
         f: FilterModelFunction,  # dynamic model function
         h: FilterModelFunction,  # measurement model function
         N_particles: int,
         t0: float = 0.0,  # time of the initial state x0
+        resample_threshold: float = 0.5,  # resample when ESS < resample_threshold * N_particles; 1.0 = every step
     ) -> None:
-        self.Q = Q
-        self.R = R
+        self.x_noise, self.x_noise_params = x_noise, x_noise_params
+        self.y_noise, self.y_noise_params = y_noise, y_noise_params
         self.f = f
         self.h = h
         self.x0 = x0
         self.N_particles = N_particles
         self.t0 = t0
+        self.resample_threshold = resample_threshold
+
+    def _noise_params(self, params, t, dt):
+        return {k: evaluate_matrix(v, t, dt) for k, v in params.items()}
+
+    def __noise_sample(self, distr, noise_params, size, dim, t, dt):
+        """Draw ``size`` noise vectors of dimension ``dim``; always returns shape (size, dim)."""
+        if not hasattr(distr, "rvs"):
+            raise TypeError("Noise distribution must have rvs(size=..., **params) method for sampling")
+        params = self._noise_params(noise_params, t, dt)
+        if isinstance(distr, rv_continuous):
+            # univariate distribution: independent noise for every component
+            noise = distr.rvs(size=(size, dim), **params)
+        else:
+            # multivariate distribution: one joint draw per vector
+            noise = distr.rvs(size=size, **params)
+        # scipy squeezes axes of length 1 (dim == 1 or size == 1)
+        return np.reshape(noise, (size, dim))
+
+    def _x_noise_sample(self, size, t, dt):
+        gaussian = self.__gaussian_x_noise(t, dt)
+        if gaussian is not None:
+            # multivariate_normal.rvs validates and decomposes the covariance on every call
+            L, mean = gaussian
+            return mean + np.random.standard_normal((size, self.state_size_)) @ L.T
+        return self.__noise_sample(self.x_noise, self.x_noise_params, size, self.state_size_, t, dt)
+
+    def _y_noise_sample(self, size, dim, t, dt):
+        return self.__noise_sample(self.y_noise, self.y_noise_params, size, dim, t, dt)
+
+    def __noise_logpdf(self, distr, noise_params, v, t, dt):
+        """Log-density of noise vectors ``v`` of shape (..., dim); returns shape (...)."""
+        if not hasattr(distr, "logpdf"):
+            raise TypeError("Noise distribution must have logpdf(x, **params) method")
+        params = self._noise_params(noise_params, t, dt)
+        logp = np.asarray(distr.logpdf(v, **params))
+        if isinstance(distr, rv_continuous):
+            # independent components: joint log-density is the sum over components
+            logp = logp.sum(axis=-1)
+        # multivariate scipy distributions squeeze the output for a single vector
+        return np.reshape(logp, np.shape(v)[:-1])
+
+    def _x_noise_logpdf(self, x, t, dt):
+        return self.__noise_logpdf(self.x_noise, self.x_noise_params, x, t, dt)
+
+    def _y_noise_logpdf(self, y, t, dt):
+        return self.__noise_logpdf(self.y_noise, self.y_noise_params, y, t, dt)
+
+    def __gaussian_x_noise(self, t, dt):
+        """Cholesky factor and mean of the process noise, if it is a plain ``multivariate_normal``.
+
+        Returns ``(L, mean)`` with ``cov = L @ L.T`` when ``x_noise`` is ``scipy.stats.multivariate_normal``
+        with array ``mean``/``cov`` parameters and a positive definite covariance, otherwise ``None``.
+        """
+        if self.x_noise is not multivariate_normal or not set(self.x_noise_params) <= {"mean", "cov"}:
+            return None
+        params = self._noise_params(self.x_noise_params, t, dt)
+        d = self.state_size_
+        try:
+            cov = np.asarray(params.get("cov", 1.0), dtype=float)
+            mean = np.broadcast_to(np.asarray(params.get("mean", 0.0), dtype=float), (d,))
+            if cov.ndim == 0:  # same conventions as scipy: scalar -> c * I, vector -> diagonal
+                cov = cov * np.eye(d)
+            elif cov.ndim == 1:
+                cov = np.diag(cov)
+            L = np.linalg.cholesky(cov)
+        except (TypeError, ValueError, np.linalg.LinAlgError):  # e.g. a scipy Covariance object or singular cov
+            return None
+        return L, mean
+
+    def _transition_log_kernel(self, x_next, fx, t, dt):
+        """Log-density ``log p(x_next[j] | x[i])`` of every pair, up to a constant in each row.
+
+        x_next: (M, d) states at time t, fx: (N, d) values ``f(x, t, dt)`` of the particles at the
+        previous step. Returns (M, N). For a Gaussian process noise the squared Mahalanobis distances
+        are expanded into a matrix product, so no (M, N, d) array of residuals is built.
+        """
+        gaussian = self.__gaussian_x_noise(t, dt)
+        if gaussian is None:
+            return self._x_noise_logpdf(x_next[:, None, :] - fx[None, :, :], t, dt)
+        L, mean = gaussian
+        L_inv_T = solve_triangular(L, np.eye(len(L)), lower=True).T  # (d, d); cheaper than solving for M + N vectors
+        c = fx.mean(axis=0)  # centering keeps the expansion accurate when the states are far from 0
+        a = (x_next - mean - c) @ L_inv_T  # (M, d) whitened
+        b = (fx - c) @ L_inv_T  # (N, d) whitened
+        # -1/2 ||a_j - b_i||^2 = a_j . b_i - 1/2 ||b_i||^2 - 1/2 ||a_j||^2; the last term is constant in row j
+        return a @ b.T - 0.5 * np.einsum("ij,ij->i", b, b)
 
     def _init_filter(self):
         self._initialized = True
@@ -41,28 +128,8 @@ class ParticleFilter(BaseFilter):
         state_size = self.x0.size
         self.state_size_ = state_size
 
-        self.particles_ = np.random.multivariate_normal(
-            mean=self.x0,  # pyrefly: ignore
-            cov=self._Q(self.t_, 0.0),  # pyrefly: ignore
-            size=self.N_particles
-        )
+        self.particles_ = self.x0 + self._x_noise_sample(self.N_particles, self.t_, 0.0)
         self.w_ = np.array(np.ones((self.N_particles))) / self.N_particles
-
-    def _Q(
-        self,
-        t: AnyFloat | None = None,
-        dt: AnyFloat | None = None,
-    ) -> Matrix:
-        """Process noise covariance of the transition into time t."""
-        return evaluate_matrix(self.Q, t, dt)
-
-    def _R(
-        self,
-        t: AnyFloat | None = None,
-        dt: AnyFloat | None = None,
-    ) -> Matrix:
-        """Measurement noise covariance at time t."""
-        return evaluate_matrix(self.R, t, dt)
 
     @property
     def m_(self) -> Vector:
@@ -80,12 +147,13 @@ class ParticleFilter(BaseFilter):
         t,
         dt
     ) -> Vector:
-        R = self._R(t, dt)
-        
+        """Posterior weights w_k ~ w_{k-1} * p(y | x_k), normalized."""
         residual = y - self.h(self.particles_, t, dt)
-        log_w_unnormalized = multivariate_normal.logpdf(residual, mean=np.zeros_like(y), cov=R)
-
-        return np.exp(log_w_unnormalized - logsumexp(log_w_unnormalized))
+        with np.errstate(divide="ignore"):  # a weight that underflowed to 0 stays 0
+            log_w_unnormalized = np.log(self.w_) + self._y_noise_logpdf(residual, t, dt)
+        # shifting by the maximum is enough against overflow; cheaper than logsumexp
+        w = np.exp(log_w_unnormalized - log_w_unnormalized.max())
+        return w / w.sum()
 
     def __resample(
         self,
@@ -93,9 +161,15 @@ class ParticleFilter(BaseFilter):
         t: AnyFloat | None = None,
         dt: AnyFloat | None = None,
     ):
-        resampled_i = np.random.choice(range(self.N_particles), p=self.w_, size=self.N_particles)
+        """Systematic resampling, done only when the effective sample size 1 / sum(w^2) is too small."""
+        N = self.N_particles
+        if 1.0 / np.sum(self.w_ ** 2) >= self.resample_threshold * N:
+            return
+        # one uniform shifted over N equal strata: O(N) and less resampling noise than multinomial
+        positions = (np.random.random() + np.arange(N)) / N
+        resampled_i = np.minimum(np.searchsorted(np.cumsum(self.w_), positions), N - 1)
         self.particles_ = self.particles_[resampled_i]
-        self.w_ = np.ones((self.N_particles)) / self.N_particles
+        self.w_ = np.full(N, 1.0 / N)
 
     def fit(
         self,
@@ -153,14 +227,7 @@ class ParticleFilter(BaseFilter):
         if not getattr(self, "_initialized", False):
             self._init_filter()
         t, dt = resolve_time_step(self.t_, t, dt)
-        self.particles_ = (
-            np.random.multivariate_normal(
-                mean=np.zeros(self.state_size_),  # pyrefly: ignore
-                cov=self._Q(t, dt),  # pyrefly: ignore
-                size=self.N_particles
-            )
-            + self.f(self.particles_, t, dt)
-        )
+        self.particles_ = self.f(self.particles_, t, dt) + self._x_noise_sample(self.N_particles, t, dt)
         self.t_ = t
         self.dt_ = dt
         return (self.m_, self.P_)
@@ -169,7 +236,7 @@ class ParticleFilter(BaseFilter):
         self,
         y: Vector,  # shape (measurement_size,), taken at the current time t_
     ) -> tuple[Vector, Matrix]:
-        """Weight the particles by the measurement likelihood p(y | x) and resample."""
+        """Weight the particles by the measurement likelihood p(y | x); resample if the weights degenerate."""
         if not getattr(self, "_initialized", False):
             self._init_filter()
         t, dt = self.t_, self.dt_
@@ -218,38 +285,35 @@ class ParticleFilter(BaseFilter):
         self._init_filter()
         t = validate_time(t, len(y), self.t_)
         for i in range(len(y)):
-            self.filter_step(y[i], t=None if t is None else t[i])
-            p = self.particles_
-            w = self.w_
-            filtered_particles[i] = (p, w)
+            # filter_step, split up to keep the weighted cloud before resampling: its N particles
+            # are distinct (resampled ones repeat) and it carries less Monte Carlo noise
+            self.filter_prediction(t=None if t is None else t[i])
+            self.w_ = self.__get_particle_w(y[i], self.t_, self.dt_)
+            filtered_particles[i] = (self.particles_, self.w_)
             step_times[i] = (self.t_, self.dt_)
+            self.__resample(y[i], self.t_, self.dt_)
 
-        # sample for the latest timestep with the weights give by filter
-        idx = np.random.choice(len(self.w_), p=self.w_, size=n_trajectories)
-        x_sm = self.particles_[idx]
-        smoothed_particles[-1] = x_sm
+        # sample the last step from the filtering distribution
+        x_last, w_last = filtered_particles[-1]
+        idx = np.random.choice(len(w_last), p=w_last, size=n_trajectories)
+        smoothed_particles[-1] = x_last[idx]
 
         for i in range(len(y)-2, -1, -1):
-            # compute new weights as filtering_weight * p(x_sm_k+1 | x_k)
+            # pick particle i of step k with probability ~ w_k^i * p(x_{k+1} | x_k^i)
             x_fil_t, w_fil_t = filtered_particles[i]
-
-            traces_i = []
             t_1, dt = step_times[i+1]
 
-            x_sm = smoothed_particles[i+1]  # shape (n_traces, state_shape)
-            residuals = x_sm[:, None, :] - self.f(x_fil_t, t_1, dt)[None, :, :]
-            Q = self._Q(t_1, dt)
+            x_sm = smoothed_particles[i+1]  # (n_trajectories, state_size)
+            log_p_x_sm_given_x = self._transition_log_kernel(x_sm, self.f(x_fil_t, t_1, dt), t_1, dt)
+            with np.errstate(divide="ignore"):  # weights that underflowed to 0 are never picked
+                log_w_sm_unnormalized = log_p_x_sm_given_x + np.log(w_fil_t)
 
-            log_p_x_sm_given_x = multivariate_normal.logpdf(residuals, cov=Q)
-            log_w_sm_unnormalized = log_p_x_sm_given_x + np.log(w_fil_t)
-            w_sm = np.exp(log_w_sm_unnormalized - logsumexp(log_w_sm_unnormalized, axis=1, keepdims=True))
-
-            # vectorized draw
+            # draw from the unnormalized weights: shifting by the row maximum is enough against overflow,
+            # and comparing the cumulative sum with u * total replaces the normalization (no logsumexp)
+            w_sm = np.exp(log_w_sm_unnormalized - log_w_sm_unnormalized.max(axis=-1, keepdims=True))
             cdf = np.cumsum(w_sm, axis=-1)
-            cdf[..., -1] = 1.0
-            u = np.random.random(size=cdf.shape[:-1] + (1,))
-            idx = (np.argmax(cdf > u, axis=-1))
-            traces_i = (x_fil_t[idx])
-            smoothed_particles[i] = traces_i
+            u = np.random.random(size=(len(cdf), 1)) * cdf[:, -1:]
+            idx = np.argmax(cdf > u, axis=-1)
+            smoothed_particles[i] = x_fil_t[idx]
 
         return smoothed_particles
